@@ -160,6 +160,7 @@ jobs:
           git clone --depth=1 https://github.com/UniXNU/Ath12kWifi migration/build/Ath12kWifi19
           PYTHONPATH=migration/scripts:core/UniXNU/scripts python3 core/mac-inputs/scripts/build-ath12k-wifi.py migration/build/Ath12kWifi19 migration/build/mac001-wcn/wifi-objs
           llvm-ar rcsD migration/build/mac001-wcn/libWcn6855.a migration/build/mac001-wcn/wifi-objs/*.o
+          sed -i '' 's/^CONFIG_SAE=y/# CONFIG_SAE=y/' migration/build/Ath12kWifi19/userspace/supplicant.config
           python3 scripts/build-wpa-mac001.py
           ls -lh migration/build/mac001-wcn/libWcn6855.a migration/build/mac001-wcn/bin/
 
