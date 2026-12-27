@@ -1024,7 +1024,7 @@ if aes_abi_path.is_file() and aes_src.is_file():
 wifi_build = ROOT / 'build/liuqin-wifi'
 wifi_shared = Path(os.environ.get('LIUQIN_ATH12K_SHARED') or '')
 wifi_linked = wifi_build / 'LiuqinAth11k-linked.o'
-if MACOS:
+if MACOS and (DEVICE.parent / 'migration/build/mac001-wcn/libWcn6855.a').is_file() and (DEVICE.parent / 'migration/build/Ath12kWifi19/include/nw_abi.h').is_file():
     wireless = DEVICE / 'drivers/LiuqinWireless'
     deps = DEVICE.parent / 'migration/build'
     flags = ('-Os','-I',str(deps / 'Ath12kWifi19/include'),'-I',str(KITS))
