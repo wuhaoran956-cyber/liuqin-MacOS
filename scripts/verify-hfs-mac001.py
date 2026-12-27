@@ -71,7 +71,7 @@ def check_boot(name, expect_reset):
     cmdline = payload[0x60:0x460].split(b'\0', 1)[0].decode('ascii')
     args = set(cmdline.split())
     assert '-v' not in args and 'vc-text=1' not in args
-    assert {a for a in args if a.startswith('touch-fw=')} == {'touch-fw=0'}
+    assert {a for a in args if a.startswith('touch-fw=')} == {'touch-fw=1'}
     assert 'ufsroot=hfs' in args and 'data-persist=2' in args
     assert 'log=1' in args and 'ethernet=1' in args
     assert ('data-reset=1' in args) == expect_reset
@@ -111,7 +111,7 @@ def check_boot(name, expect_reset):
     pa = lambda va: phys_base + (va - virt_base)
     assert pa(boot_args_va) + boot_args_size == used_end_pa
     assert phys_base + mem_size <= 0x97ff00000
-    print(f'{name}: owned={mem_size >> 20} MiB end={phys_base + mem_size:#x} touch=CSOT')
+    print(f'{name}: owned={mem_size >> 20} MiB end={phys_base + mem_size:#x} touch=Tianma')
     print(f'{name}: OK payload={rsize} kernel={ksize} cmdline={len(cmdline)} '
           f'virt_base={virt_base:#x} phys_base={phys_base:#x} '
           f'ufsroot=hfs data-persist=2 data-reset={expect_reset} pa={pa(boot_args_va):#x}')
