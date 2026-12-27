@@ -158,7 +158,7 @@ jobs:
           curl -fsSL "https://gitlab.com/kernel-firmware/linux-firmware/-/raw/main/ath11k/WCN6855/hw2.0/board-2.bin" -o migration/build/board-2.bin
           curl -fsSL "https://w1.fi/releases/wpa_supplicant-2.12.tar.gz" -o migration/build/wpa_supplicant-2.12.tar.gz
           git clone --depth=1 https://github.com/UniXNU/Ath12kWifi migration/build/Ath12kWifi19
-          python3 core/mac-inputs/scripts/build-ath12k-wifi.py migration/build/Ath12kWifi19 migration/build/mac001-wcn/wifi-objs
+          PYTHONPATH=migration/scripts:core/UniXNU/scripts python3 core/mac-inputs/scripts/build-ath12k-wifi.py migration/build/Ath12kWifi19 migration/build/mac001-wcn/wifi-objs
           llvm-ar rcsD migration/build/mac001-wcn/libWcn6855.a migration/build/mac001-wcn/wifi-objs/*.o
           python3 scripts/build-wpa-mac001.py
           ls -lh migration/build/mac001-wcn/libWcn6855.a migration/build/mac001-wcn/bin/
