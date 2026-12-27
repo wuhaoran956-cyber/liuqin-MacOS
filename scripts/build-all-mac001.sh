@@ -52,7 +52,7 @@ if [ "${SKIP_METAL:-0}" != 1 ]; then
         --mesa-host "$ROOT/migration/build/mesa-compiler-host" \
         > "$LOG_DIR/build-native-metal.log" 2>&1
     echo "== runtime addon + owner trust (${RUNTIME_ARGS[*]:-base}) =="
-    python3 "$ROOT/scripts/native-runtime-mac001.py" "${RUNTIME_ARGS[@]}" \
+    python3 "$ROOT/scripts/native-runtime-mac001.py" ${RUNTIME_ARGS[@]+"${RUNTIME_ARGS[@]}"} \
         > "$LOG_DIR/runtime-wifi.log" 2>&1
 fi
 
@@ -84,7 +84,7 @@ for variant in main init; do
         --data-ramdisk "$SEED" \
         --owner-trust-cache "$RUNTIME/owner-trust.bundle" \
         --gpu-addon "$RUNTIME/desktop-addon.bin" \
-        --unique-chip-id 0x4c51000000000001 "${extra[@]}" ) \
+        --unique-chip-id 0x4c51000000000001 ${extra[@]+"${extra[@]}"} ) \
         > "$LOG_DIR/payload-$variant.log" 2>&1 || { tail -30 "$LOG_DIR/payload-$variant.log"; exit 1; }
     bash "$ROOT/scripts/build-payload-variant-mac001.sh" "$variant" >> "$LOG_DIR/payload-$variant.log" 2>&1
 done
