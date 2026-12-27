@@ -12,6 +12,11 @@ on:
           - macos-26-intel
           - macos-26
           - macos-15
+      with_wireless:
+        description: "Build WCN6855 Wi-Fi + QCA6490 Bluetooth (requires WCN_FW_DEPLOY_KEY)"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -29,6 +34,14 @@ jobs:
     steps:
       - name: Checkout liuqin-MacOS
         uses: actions/checkout@v4
+
+      - name: Checkout private WCN6855/QCA6490 firmware
+        if: ${{ inputs.with_wireless }}
+        uses: actions/checkout@v4
+        with:
+          repository: wuhaoran956-cyber/liuqin-wcn-fw
+          ssh-key: ${{ secrets.WCN_FW_DEPLOY_KEY }}
+          path: migration/build/_priv_fw
 
       - name: Select Xcode & fast-install missing build dependencies
         run: |
@@ -133,6 +146,22 @@ jobs:
           fi
           if [ -d /usr/local/opt/bison/bin ]; then echo "/usr/local/opt/bison/bin" >> "$GITHUB_PATH"; fi
           if [ -d /opt/homebrew/opt/bison/bin ]; then echo "/opt/homebrew/opt/bison/bin" >> "$GITHUB_PATH"; fi
+
+      - name: Stage WCN6855 Wi-Fi & QCA6490 Bluetooth stack
+        if: ${{ inputs.with_wireless }}
+        run: |
+          source ./env.sh
+          mkdir -p migration/build/vendor-qca6490 migration/build/qca-cache migration/build/mac001-wcn
+          cp -f migration/build/_priv_fw/vendor-qca6490/* migration/build/vendor-qca6490/
+          cp -f migration/build/_priv_fw/qca-cache/* migration/build/qca-cache/
+          rm -rf migration/build/_priv_fw
+          curl -fsSL "https://gitlab.com/kernel-firmware/linux-firmware/-/raw/main/ath11k/WCN6855/hw2.0/board-2.bin" -o migration/build/board-2.bin
+          curl -fsSL "https://w1.fi/releases/wpa_supplicant-2.12.tar.gz" -o migration/build/wpa_supplicant-2.12.tar.gz
+          git clone --depth=1 https://github.com/UniXNU/Ath12kWifi migration/build/Ath12kWifi19
+          python3 core/mac-inputs/scripts/build-ath12k-wifi.py migration/build/Ath12kWifi19 migration/build/mac001-wcn/wifi-objs
+          llvm-ar rcsD migration/build/mac001-wcn/libWcn6855.a migration/build/mac001-wcn/wifi-objs/*.o
+          python3 scripts/build-wpa-mac001.py
+          ls -lh migration/build/mac001-wcn/libWcn6855.a migration/build/mac001-wcn/bin/
 
       - name: Check dependencies
         run: |
