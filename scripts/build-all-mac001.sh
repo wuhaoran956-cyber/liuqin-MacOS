@@ -8,7 +8,13 @@ source "$(dirname "$0")/../env.sh"
 ROOT="$LIUQIN_MAC"
 OUT="$CORE/out/liuqin/macos-27.3-26C5035r/liuqin_macos27"
 TREE="$OUT/tree"
-RUNTIME="$ROOT/migration/build/runtime-wifi"
+if [ -f "$ROOT/migration/build/mac001-wcn/bin/unixnu-wpa_supplicant" ] && [ -f "$ROOT/migration/build/vendor-qca6490/amss.bin" ]; then
+    RUNTIME_ARGS=(--wireless)
+    RUNTIME="$ROOT/migration/build/runtime-wifi"
+else
+    RUNTIME_ARGS=()
+    RUNTIME="$ROOT/migration/build/runtime"
+fi
 SEED="${DATA_SEED:-$CORE/build/ram-data-14g.dbr}"
 LOG_DIR="$ROOT/logs"
 mkdir -p "$LOG_DIR"
@@ -45,8 +51,8 @@ if [ "${SKIP_METAL:-0}" != 1 ]; then
         --mesa-src "$TREE/.cache/mesa-work" \
         --mesa-host "$TREE/build/mesa-compiler-host" \
         > "$LOG_DIR/build-native-metal.log" 2>&1
-    echo "== runtime-wifi addon + owner trust =="
-    python3 "$ROOT/scripts/native-runtime-mac001.py" --wireless \
+    echo "== runtime addon + owner trust (${RUNTIME_ARGS[*]:-base}) =="
+    python3 "$ROOT/scripts/native-runtime-mac001.py" "${RUNTIME_ARGS[@]}" \
         > "$LOG_DIR/runtime-wifi.log" 2>&1
 fi
 
