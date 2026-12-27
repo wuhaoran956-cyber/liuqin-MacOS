@@ -101,7 +101,7 @@ keep.add('_nw_wifi_set_platform')
 keep.update({'_nw_wifi_m3_request', '_nw_wifi_m3_state'})
 objs = [o for _, o, _ in jobs]
 names = set()
-llvm = Path(subprocess.run(['brew', '--prefix', 'llvm'], check=True, capture_output=True, text=True).stdout.strip()) / 'bin'
+llvm = Path('/usr/local/opt/llvm/bin') if Path('/usr/local/opt/llvm/bin/llvm-nm').is_file() else Path(subprocess.run(['brew', '--prefix', 'llvm'], check=True, capture_output=True, text=True).stdout.strip()) / 'bin'
 for o in raw_objects:
     r = subprocess.run([str(llvm / 'llvm-nm'), '-g', '--defined-only', str(o)], check=True, capture_output=True, text=True)
     for line in r.stdout.splitlines():
