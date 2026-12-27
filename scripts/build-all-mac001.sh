@@ -47,9 +47,9 @@ if [ "${SKIP_METAL:-0}" != 1 ]; then
     python3 "$ROOT/migration/scripts/build-native-metal-plugin.py" \
         --source "$ROOT/migration/drivers/NativeMetal" --target macos27 \
         --work "$ROOT/migration/build/native-metal-v2-work" --no-seed-cache \
-        --mesa-arm64e "$TREE/build/mesa-tu-macos27" \
-        --mesa-src "$TREE/.cache/mesa-work" \
-        --mesa-host "$TREE/build/mesa-compiler-host" \
+        --mesa-arm64e "$ROOT/migration/build/mesa-tu-macos27" \
+        --mesa-src "$ROOT/migration/.cache/mesa-work" \
+        --mesa-host "$ROOT/migration/build/mesa-compiler-host" \
         > "$LOG_DIR/build-native-metal.log" 2>&1
     echo "== runtime addon + owner trust (${RUNTIME_ARGS[*]:-base}) =="
     python3 "$ROOT/scripts/native-runtime-mac001.py" "${RUNTIME_ARGS[@]}" \
