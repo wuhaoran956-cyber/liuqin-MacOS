@@ -47,9 +47,18 @@ jobs:
           SYSROOT=$(rustc --print sysroot)
           LLVM_BIN=$(dirname "$(find "$SYSROOT" -name llvm-objcopy -type f | head -n1)")
           echo "Rust LLVM bin: $LLVM_BIN"
-          sudo ln -sf "$LLVM_BIN/llvm-objcopy" /usr/local/bin/llvm-objcopy
+          sudo mkdir -p /usr/local/bin /usr/local/opt/llvm/bin /opt/homebrew/opt/llvm/bin
+          for f in "$LLVM_BIN"/llvm-*; do
+            [ -x "$f" ] || continue
+            bn=$(basename "$f")
+            sudo ln -sf "$f" "/usr/local/bin/$bn"
+            sudo ln -sf "$f" "/usr/local/opt/llvm/bin/$bn"
+            sudo ln -sf "$f" "/opt/homebrew/opt/llvm/bin/$bn"
+          done
           if [ -x "$LLVM_BIN/rust-lld" ]; then
             sudo ln -sf "$LLVM_BIN/rust-lld" /usr/local/bin/ld.lld
+            sudo ln -sf "$LLVM_BIN/rust-lld" /usr/local/opt/llvm/bin/ld.lld
+            sudo ln -sf "$LLVM_BIN/rust-lld" /opt/homebrew/opt/llvm/bin/ld.lld
           fi
           RUSTC_BIN=$(command -v rustc || echo "$HOME/.cargo/bin/rustc")
           CARGO_BIN=$(command -v cargo || echo "$HOME/.cargo/bin/cargo")
