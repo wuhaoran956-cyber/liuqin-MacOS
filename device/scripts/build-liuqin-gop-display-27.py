@@ -1043,6 +1043,16 @@ if MACOS and (DEVICE.parent / 'migration/build/mac001-wcn/libWcn6855.a').is_file
     objects = sorted((radio / 'wifi-objs').glob('*.o'))
     require((radio / 'libWcn6855.a').is_file() and len(objects)>100, 'Build WCN6855 station stack first')
     input_objects.extend(objects)
+elif MACOS:
+    (board_dir / 'WifiStub.c').write_text(
+        '/* Optional Wi-Fi stubs when proprietary WCN6855 stack cache is absent. */\n'
+        'int liuqin_identity_ethernet_start(void) { return 0; }\n'
+        'void liuqin_wifi_start_optional(void) {}\n'
+        'int sheng_wifi_awdl_radio_power(int on) { (void)on; return 0; }\n'
+        'int sheng_wifi_sleep_radio(int sleep) { (void)sleep; return 0; }\n'
+    )
+    compile_c(board_dir / 'WifiStub.c', board_dir / 'WifiStub.o')
+    input_objects.append(board_dir / 'WifiStub.o')
 if not MACOS and wifi_linked.is_file() and (wifi_shared / 'include/nw_abi.h').is_file():
     wifi_flags = ('-Os', '-I', str(wifi_build), '-I', str(wifi_shared / 'include'), '-I', str(ROOT / 'kits/ArmSmmu4K'), '-I', str(KITS))
     compile_cpp(DEVICE / 'drivers/LiuqinWifi/LiuqinWifiPlatform.cpp', board_dir / 'LiuqinWifiPlatform.o', wifi_flags)
