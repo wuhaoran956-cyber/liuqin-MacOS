@@ -68,6 +68,26 @@ jobs:
             curl -sL "$IPSW_URL" | sudo tar -xz -C /usr/local/bin ipsw
           fi
 
+          # Prebuilt glslangValidator & spirv-val via LunarG Vulkan SDK (zero C++ source compile!)
+          if ! command -v glslangValidator >/dev/null 2>&1 || ! command -v spirv-val >/dev/null 2>&1; then
+            if [ "$(uname -m)" = "x86_64" ]; then
+              VK_VER=$(curl -sL https://vulkan.lunarg.com/sdk/latest/mac.txt | tr -d '[:space:]')
+              echo "Installing prebuilt Vulkan SDK $VK_VER for glslangValidator & spirv-val..."
+              curl -sL "https://sdk.lunarg.com/sdk/download/${VK_VER}/mac/vulkansdk-macos-${VK_VER}.zip" -o /tmp/vulkansdk.zip
+              unzip -q /tmp/vulkansdk.zip -d /tmp/vk_extract
+              VK_APP=$(find /tmp/vk_extract -maxdepth 2 -name "*.app" | head -n1)
+              VK_BIN=$(find "$VK_APP/Contents/MacOS" -maxdepth 1 -type f -perm +111 | head -n1)
+              "$VK_BIN" --root "$HOME/VulkanSDK" --accept-licenses --default-answer --confirm-command install com.lunarg.vulkan.core
+              rm -rf /tmp/vulkansdk.zip /tmp/vk_extract
+              for tool in glslangValidator spirv-val; do
+                FOUND=$(find "$HOME/VulkanSDK" -name "$tool" -type f | head -n1)
+                if [ -n "$FOUND" ]; then
+                  sudo ln -sf "$FOUND" "/usr/local/bin/$tool"
+                fi
+              done
+            fi
+          fi
+
           # Only brew-install lightweight tools that are genuinely missing (never touch cmake/llvm/lld!)
           MISSING=()
           command -v dtc >/dev/null 2>&1 || MISSING+=(dtc)
