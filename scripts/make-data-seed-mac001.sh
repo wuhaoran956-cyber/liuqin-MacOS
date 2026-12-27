@@ -21,6 +21,12 @@ ctx = Context(parser().parse_args(['build', 'payload', '-D', '../device']))
 print(Ipsw(ctx).disk_image('OS'))
 PY
 )
+# Ipsw.disk_image() logs progress (remote/extracting/download %) to stdout before
+# printing the path, so $DISK is multi-line; the OS image path is the last line.
+# Passing the whole blob made make-macos-data-seed.py fail with
+# "error: not a macOS IPSW system volume" (exit 2).
+DISK=$(printf '%s\n' "$DISK" | tail -n 1)
+if [ ! -f "$DISK" ]; then echo "OS image not found: $DISK" >&2; exit 1; fi
 echo "OS image: $DISK"
 echo "UUID: $UUID"
 mkdir -p "$(dirname "$SEED")"
