@@ -38,7 +38,7 @@ fi
 # NativeMetal injection in native-runtime-mac001.py consumes.
 if [ ! -f "$OUT/runtime/desktop-addon.bin" ] || [ ! -f "$OUT/runtime/request.json" ]; then
     echo "== first-pass kernel/runtime (generates runtime/request.json + desktop-addon.bin) =="
-    ( cd "$CORE" && ./unixnu build kernel -D ../device --data-ramdisk "$SEED" ) \
+    ( cd "$CORE" && ./unixnu build kernel runtime -D ../device --data-ramdisk "$SEED" ) \
         > "$LOG_DIR/build-kernel-bootstrap.log" 2>&1
 fi
 
