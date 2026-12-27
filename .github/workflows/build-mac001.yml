@@ -1,0 +1,108 @@
+name: Build liuqin macOS 27.3 (mac001)
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "macOS runner"
+        required: false
+        default: "macos-26-intel"
+        type: choice
+        options:
+          - macos-26-intel
+          - macos-26
+          - macos-15
+
+permissions:
+  contents: read
+
+env:
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALL_CLEANUP: 1
+  HOMEBREW_NO_ENV_HINTS: 1
+
+jobs:
+  build:
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
+    timeout-minutes: 240
+    steps:
+      - name: Free disk space on runner
+        run: |
+          df -h
+          sudo rm -rf /Applications/Xcode_15*.app /Applications/Xcode_16*.app /Users/runner/Library/Android /usr/local/lib/android /Library/Developer/CoreSimulator/Volumes/* 2>/dev/null || true
+          df -h
+
+      - name: Checkout liuqin-MacOS
+        uses: actions/checkout@v4
+
+      - name: Select Xcode & install build dependencies
+        run: |
+          XCODE_APP=$(ls -d /Applications/Xcode_26*.app /Applications/Xcode*.app 2>/dev/null | head -n1)
+          echo "Using Xcode: $XCODE_APP"
+          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          xcodebuild -version
+          brew install bison dtc cmake ninja mtools p7zip llvm lld glslang spirv-tools blacktop/tap/ipsw
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup component add llvm-tools-preview rust-src
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Check dependencies
+        run: |
+          source ./env.sh
+          bash scripts/check-deps-mac001.sh
+
+      - name: Fetch UniXNU feeds, IPSW 26C5035r & build tree
+        run: |
+          source ./env.sh
+          cd core/UniXNU
+          ./unixnu defconfig liuqin_macos27_defconfig -D ../device
+          ./unixnu fetch
+          ./unixnu ipsw fetch
+          ./unixnu tree
+          df -h
+
+      - name: Create 14 GiB macOS Data seed
+        run: |
+          source ./env.sh
+          bash scripts/make-data-seed-mac001.sh
+          df -h
+
+      - name: Build all mac001 images (kernel, NativeMetal, HFS root, shim-boot)
+        run: |
+          source ./env.sh
+          bash scripts/build-all-mac001.sh
+          ls -lh images/ releases/ 2>/dev/null || true
+          df -h
+
+      - name: Upload shim-boot images
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: liuqin-mac001-boot
+          path: |
+            images/shim-boot-liuqin-mac001*.img
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Upload HFS root image (simg)
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: liuqin-mac001-hfs-root
+          path: |
+            images/hfs-root-liuqin-mac001.simg
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: liuqin-mac001-logs
+          path: |
+            logs/
+          if-no-files-found: ignore
+          retention-days: 7
