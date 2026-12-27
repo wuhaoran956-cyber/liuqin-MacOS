@@ -51,6 +51,10 @@ jobs:
           if [ -x "$LLVM_BIN/rust-lld" ]; then
             sudo ln -sf "$LLVM_BIN/rust-lld" /usr/local/bin/ld.lld
           fi
+          RUSTC_BIN=$(command -v rustc || echo "$HOME/.cargo/bin/rustc")
+          CARGO_BIN=$(command -v cargo || echo "$HOME/.cargo/bin/cargo")
+          sudo ln -sf "$RUSTC_BIN" /usr/local/bin/rustc
+          sudo ln -sf "$CARGO_BIN" /usr/local/bin/cargo
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           echo "$LLVM_BIN" >> "$GITHUB_PATH"
           echo "LLD=/usr/local/bin/ld.lld" >> "$GITHUB_ENV"
