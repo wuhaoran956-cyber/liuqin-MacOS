@@ -26,10 +26,11 @@ for f in kernel.macho kernel.macho.adt kernel.macho.trustcache kernel.macho.gpua
     fi
 done
 CMDLINE=$(python3 - "$PAYLOAD_DIR/payload.json" "$WORK/payload" <<'PY'
-import json,sys
+import json,os,sys
+from pathlib import Path
 args = json.load(open(sys.argv[1]))['kernel_args']
 assert 'ethernet=1' in args.split(), 'missing TimeSync identity interface'
-if 'log-bluetooth=2' in args.split():
+if 'log-bluetooth=2' in args.split() and (Path(os.environ['LIUQIN_MAC']) / 'migration/build/mac001-wcn/bin/unixnu-wpa_supplicant').is_file():
     import os, runpy
     from pathlib import Path
     root = Path(os.environ['LIUQIN_MAC'])
