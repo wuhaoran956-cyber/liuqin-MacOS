@@ -57,6 +57,7 @@ jobs:
             export PATH="$HOME/.cargo/bin:$PATH"
           fi
           rustup component add llvm-tools-preview rust-src
+          rustup toolchain install 1.98.0 --profile minimal --component rust-src
           SYSROOT=$(rustc --print sysroot)
           LLVM_BIN=$(dirname "$(find "$SYSROOT" -name llvm-objcopy -type f | head -n1)")
           echo "Rust LLVM bin: $LLVM_BIN"
@@ -219,5 +220,6 @@ jobs:
           name: liuqin-mac001-logs
           path: |
             logs/
+            core/UniXNU/out/**/logs/
           if-no-files-found: ignore
           retention-days: 7
