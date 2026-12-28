@@ -39,7 +39,7 @@ fi
 if [ ! -f "$OUT/runtime/desktop-addon.bin" ] || [ ! -f "$OUT/runtime/request.json" ]; then
     echo "== first-pass kernel/runtime (generates runtime/request.json + desktop-addon.bin) =="
     ( cd "$CORE" && ./unixnu build kernel runtime -D ../device --data-ramdisk "$SEED" ) \
-        > "$LOG_DIR/build-kernel-bootstrap.log" 2>&1
+        > "$LOG_DIR/build-kernel-bootstrap.log" 2>&1 || { tail -80 "$LOG_DIR/build-kernel-bootstrap.log"; [ -f "$OUT/logs/runtime.log" ] && tail -80 "$OUT/logs/runtime.log"; exit 1; }
 fi
 
 if [ "${SKIP_METAL:-0}" != 1 ]; then
