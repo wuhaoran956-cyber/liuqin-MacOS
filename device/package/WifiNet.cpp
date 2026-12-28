@@ -286,10 +286,10 @@ void visible_status(nw_wifi_status &st) {
 }
 
 // ---- what the module tells us ----
-void on_scan_done() { boot_stamp(3); __atomic_store_n(&gScanning, 0u, __ATOMIC_RELEASE); gScanCursor = 0; post_event(kEvScanDone, nullptr, 0); }
+void on_scan_done(int /*success*/) { boot_stamp(3); __atomic_store_n(&gScanning, 0u, __ATOMIC_RELEASE); gScanCursor = 0; post_event(kEvScanDone, nullptr, 0); }
 // A scan answered from the cache finishes after the time a short scan takes: answered at once, the daemon asks again straight away.
 thread_call_t gCachedScan;
-void cached_scan_done(thread_call_param_t, thread_call_param_t) { on_scan_done(); }
+void cached_scan_done(thread_call_param_t, thread_call_param_t) { on_scan_done(1); }
 void on_connect_done(int result) {
   if (!gPower || gLinkSuppressed) {
     log(6, "wifi-net: ignore join completion after explicit disconnect: %d", result);
@@ -999,6 +999,9 @@ extern "C" int nw_wifi_m3_request(int enter) __attribute__((weak_import));
 extern "C" int nw_wifi_m3_state(void) __attribute__((weak_import));
 static inline bool wifiM3Available() { return &nw_wifi_m3_request != nullptr && &nw_wifi_m3_state != nullptr; }
 #endif
+extern "C" void nw_wifi_set_power_save(int enabled);
+extern "C" int nw_wifi_power_save_pending(void);
+extern "C" int nw_wifi_power_save_applied(void);
 
 // Wi-Fi across platform sleep (kern.unixnu_wifi_sleep_off, default 0):
 //   1: turn radio off on will-sleep (explicit link down to BSD/Apple80211, then nw_wifi_power(0)) and back on at wake,
