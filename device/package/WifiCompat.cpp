@@ -9,8 +9,11 @@ extern "C" void liuqin_identity_ethernet_start(void) {
 
 // The old WCN6855 runtime has no platform-sleep MHI M3 path and no AWDL
 // interface; keep the optional weak hooks linkable and harmless.
-extern "C" int nw_wifi_m3_request(int) { return -45; }
-extern "C" int nw_wifi_m3_state(void) { return 0; }
+extern "C" __attribute__((weak)) int nw_wifi_m3_request(int) { return -45; }
+extern "C" __attribute__((weak)) int nw_wifi_m3_state(void) { return 0; }
+extern "C" __attribute__((weak)) void nw_wifi_set_power_save(int) {}
+extern "C" __attribute__((weak)) int nw_wifi_power_save_pending(void) { return 0; }
+extern "C" __attribute__((weak)) int nw_wifi_power_save_applied(void) { return 0; }
 extern "C" void sheng_wifi_awdl_radio_power(int) {}
 extern "C" volatile uint32_t sheng_power_mode = 0;
 extern "C" volatile uint32_t sheng_pm_settings_mask = 0;
