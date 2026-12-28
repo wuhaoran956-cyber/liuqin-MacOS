@@ -154,7 +154,6 @@ jobs:
           source ./env.sh
           mkdir -p migration/build/vendor-qca6490 migration/build/qca-cache migration/build/mac001-wcn
           cp -f migration/build/_priv_fw/vendor-qca6490/* migration/build/vendor-qca6490/
-          cp -f migration/build/_priv_fw/qca-cache/* migration/build/qca-cache/
           rm -rf migration/build/_priv_fw
           curl -fsSL "https://gitlab.com/kernel-firmware/linux-firmware/-/raw/main/ath11k/WCN6855/hw2.0/board-2.bin" -o migration/build/board-2.bin
           curl -fsSL "https://w1.fi/releases/wpa_supplicant-2.12.tar.gz" -o migration/build/wpa_supplicant-2.12.tar.gz
