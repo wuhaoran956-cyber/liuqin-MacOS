@@ -194,7 +194,6 @@ text_fixups = [
 kernel_args = [
   "debug=0x14e",
   "kt_fixed_zones=120",
-  "zlog=kalloc.type.var.4096",
   "-no_slto_panic",
   "use_contiguous_hint=0",
   "native-source-storage=1",
@@ -248,7 +247,6 @@ kernel_args = [
   # Start the built-in identity interface for TimeSync even without Wi-Fi.
   "ethernet=1",
   "bluetooth=1",
-  "log-bluetooth=2",
   "board-clock=3",
   "vsync=120",
   "vsync-fixed=1",
@@ -256,13 +254,14 @@ kernel_args = [
   "ca-free-wakeup=1",
   "armcpu-self-ipi=1",
   "armcpu-edge=1",
+  "vmm-hide=AppleIDSettings,akd,adid,fairplayd,fairplaydeviceidentityd,appstoreagent,cloudd",
 ]
 
 [payload.runtime]
 tool = "scripts/build-boot-runtime.py"
 target = "macos27"
 build = "26C5035r"
-data_gib = 14
+data_gib = 200
 skip_setup = false
 data_seed_tool = "scripts/make-macos-data-seed.py"
 boot_shims = true
