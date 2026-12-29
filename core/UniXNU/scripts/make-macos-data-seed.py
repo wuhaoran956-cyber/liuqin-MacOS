@@ -313,19 +313,23 @@ def new_volume(path, size):
     nbytes = int(size[:-1]) * unit
     with open(path, 'wb') as f:
         f.truncate(nbytes)
-    attached = plistlib.loads(subprocess.check_output(
+    init = plistlib.loads(subprocess.check_output(
         ['hdiutil', 'attach', '-imagekey', 'diskimage-class=CRawDiskImage',
          '-nomount', '-plist', str(path)]))
-    dev = attached['system-entities'][0]['dev-entry']
+    init_dev = init['system-entities'][0]['dev-entry']
+    try:
+        subprocess.run(['newfs_apfs', '-v', 'Data', init_dev], check=True)
+    finally:
+        subprocess.run(['hdiutil', 'detach', init_dev], check=True)
     mount = path.with_suffix('.mount')
     mount.mkdir()
+    attached = plistlib.loads(subprocess.check_output(
+        ['hdiutil', 'attach', '-imagekey', 'diskimage-class=CRawDiskImage',
+         '-nobrowse', '-owners', 'on', '-mountpoint', str(mount), '-plist', str(path)]))
     try:
-        subprocess.run(['newfs_apfs', '-v', 'Data', dev], check=True)
-        subprocess.run(['mount', '-t', 'apfs', '-o', 'nobrowse', dev, str(mount)], check=True)
         yield mount
     finally:
-        subprocess.run(['umount', str(mount)], check=False)
-        subprocess.run(['hdiutil', 'detach', dev], check=True)
+        subprocess.run(['hdiutil', 'detach', attached['system-entities'][0]['dev-entry']], check=True)
 
 
 def prepare_output_directory(directory, owner):
