@@ -1049,34 +1049,18 @@ static void touchThread(void *, wait_result_t) {
         for (;;) {
             bool polled = false, forceRead = false;
             if (__atomic_exchange_n(&gTouchResumePending, 0u, __ATOMIC_ACQ_REL) != 0) {
-                // PM wake: the panel may have cut the touch controller's supply in standby, so its firmware/scan is gone even
-                // though its event buffer still holds a valid old header. Peek the frame counter like upstream TouchWake.h:
-                // only a moving counter proves the scan is live; otherwise reload the firmware and restart scanning.
+                // PM/screen wake: always reload NT36532 firmware unconditionally (matching stock Android and OnePlus/liuqin
+                // wake behavior), because Tianma panels can stay in a wedged/silent scan state across display sleep where
+                // peeking fw_info or frame counters can still look alive while no touch interrupts are generated.
                 native_touch_wake_diag[0] = native_touch_wake_diag[0] + 1;
-                IOSleep(30);
-                struct nvt_fw_info winfo = {};
-                const bool fwok = !nvt_get_fw_info(&s->chip, &winfo) && winfo.fw_ver;
-                touch_wake_peek peeks[TOUCH_WAKE_PEEKS] = {};
-                unsigned validPeeks = 0;
-                for (unsigned i = 0; i < TOUCH_WAKE_PEEKS && fwok; ++i) {
-                    uint8_t pk[NVT_THP_PEEK_LEN];
-                    if (i) IOSleep(TOUCH_WAKE_PEEK_MS);
-                    peeks[i].valid = !nvt_peek_frame_header(&s->chip, pk) && nvt_peek_valid(pk);
-                    if (peeks[i].valid) {peeks[i].counter = nvt_peek_counter(pk); ++validPeeks;}
-                }
-                native_touch_wake_diag[5] = validPeeks;
-                const bool live = touch_wake_scan_live(fwok, peeks, TOUCH_WAKE_PEEKS);
-                if (live) {
-                    native_touch_wake_diag[1] = native_touch_wake_diag[1] + 1;
-                } else {
-                    native_touch_wake_diag[2] = native_touch_wake_diag[2] + 1;
-                    if (prevCount > 0) {nvt_contact none = {}; publish(0, &none); prevCount = 0;}
-                    int rc = haveActiveFw ? nvt_download_firmware(&s->chip, &activeFw) : NVT_ERR_FW;
-                    if (!rc) {struct nvt_fw_info wi = {}; rc = nvt_get_fw_info(&s->chip, &wi); if (!rc) info = wi;}
-                    native_touch_wake_diag[4] = (uint32_t)rc;
-                    if (!rc) native_touch_wake_diag[3] = native_touch_wake_diag[3] + 1;
-                    IOLog("liuqin touch: wake scan dead, firmware reload rc=%d\n", rc);
-                }
+                native_touch_wake_diag[2] = native_touch_wake_diag[2] + 1;
+                IOSleep(40);
+                if (prevCount > 0) {nvt_contact none = {}; publish(0, &none); prevCount = 0;}
+                int rc = haveActiveFw ? nvt_download_firmware(&s->chip, &activeFw) : NVT_ERR_FW;
+                if (!rc) {struct nvt_fw_info wi = {}; rc = nvt_get_fw_info(&s->chip, &wi); if (!rc) info = wi;}
+                native_touch_wake_diag[4] = (uint32_t)rc;
+                if (!rc) native_touch_wake_diag[3] = native_touch_wake_diag[3] + 1;
+                IOLog("liuqin touch: wake unconditional firmware reload rc=%d\n", rc);
                 touchRearmIrqPin();
                 uint8_t ack = 0xff;
                 const int prc = touchSendPenEnable(s->chip, ack);
