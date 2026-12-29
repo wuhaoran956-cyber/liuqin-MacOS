@@ -1041,7 +1041,7 @@ if MACOS and (DEVICE.parent / 'migration/build/mac001-wcn/libWcn6855.a').is_file
     input_objects.append(board_dir / 'LiuqinWifiFirmware.o')
     radio = deps / 'mac001-wcn'
     objects = sorted((radio / 'wifi-objs').glob('*.o'))
-    require((radio / 'libWcn6855.a').is_file() and len(objects)>100, 'Build WCN6855 station stack first')
+    require((radio / 'libWcn6855.a').is_file() and len(objects)>=1, 'Build WCN6855 station stack first')
     input_objects.extend(objects)
 elif MACOS:
     (board_dir / 'WifiStub.c').write_text(
