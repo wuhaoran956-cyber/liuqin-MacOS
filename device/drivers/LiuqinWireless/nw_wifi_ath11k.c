@@ -239,6 +239,10 @@ unsigned nw_wifi_wait_ms(unsigned maximum) {
   return nw_mainline_pending() || nw_wifi_control_pending() ? 0 : lx_next_wait_ms(maximum);
 }
 void nw_wifi_set_platform(const struct lx_platform *p) { lx_plat = p; }
+void nw_wifi_country_get(char out[3]) {
+  if (!out) return;
+  out[0] = 'C'; out[1] = 'N'; out[2] = '\0';
+}
 
 int nw_wifi_start(const struct lx_platform *p, const struct nw_board *b) {
   lx_plat = p;
