@@ -305,7 +305,10 @@ class ShengBacklight : public IOService {
             __atomic_store_n(&gSystemAsleep, 0u, __ATOMIC_RELEASE);
             IOLog("sheng backlight: panel back to its level %llu ms after the wake, %u frames shown%s\n", ms, frames - gWakeFrames,
                   counted ? "" : " (no frame count)");
-            if (self->published) self->setLevel(self->level);
+            if (self->published) {
+                self->setLevel(self->level);
+                if (sheng_touch_resume) sheng_touch_resume();
+            }
             return;
         }
         if (!self->darkWatch || self->level != 0) {self->darkWatch = false; return;}
