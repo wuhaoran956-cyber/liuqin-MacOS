@@ -65,10 +65,10 @@ with tempfile.TemporaryDirectory(dir=out) as tmp:
     if wifi:
         entries = addon['read'](candidate)
         label = 'org.unixnu.wifi.supplicant'
-        job = dict(Label=label, RunAtLoad=True, KeepAlive=True, ThrottleInterval=15,
+        job = dict(Label=label, RunAtLoad=True, KeepAlive=True, ThrottleInterval=5,
+                   StandardOutPath='/tmp/wpa.log', StandardErrorPath='/tmp/wpa.log',
                    ProgramArguments=['/private/var/ngpu/bin/unixnu-wpa_supplicant','-Dsheng','-ien0',
-                                     '-c/private/var/ngpu/etc/wifi/wpa_supplicant.conf',
-                                     '-dd','-f/private/var/ngpu/wpa.log'])
+                                     '-c/private/var/ngpu/etc/wifi/wpa_supplicant.conf'])
         entries.extend([('Library/LaunchDaemons/'+label+'.plist',0o644,plistlib.dumps(job)),
                         ('etc/wifi/wpa_supplicant.conf',0o600,b'ctrl_interface=/private/var/ngpu\nap_scan=1\n')])
         for name in ('unixnu-wpa_supplicant','wpa_cli'):
