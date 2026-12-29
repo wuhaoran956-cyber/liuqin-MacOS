@@ -84,7 +84,7 @@ for variant in main init; do
         --data-ramdisk "$SEED" \
         --owner-trust-cache "$RUNTIME/owner-trust.bundle" \
         --gpu-addon "$RUNTIME/desktop-addon.bin" \
-        --unique-chip-id 0x4c51000000000001 ${extra[@]+"${extra[@]}"} ) \
+        --unique-chip-id "${MAC001_UCID:-0x4c51000000000001}" ${extra[@]+"${extra[@]}"} ) \
         > "$LOG_DIR/payload-$variant.log" 2>&1 || { tail -30 "$LOG_DIR/payload-$variant.log"; exit 1; }
     bash "$ROOT/scripts/build-payload-variant-mac001.sh" "$variant" >> "$LOG_DIR/payload-$variant.log" 2>&1
 done
