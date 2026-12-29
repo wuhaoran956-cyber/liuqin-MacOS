@@ -268,23 +268,49 @@ def fletcher64(data):
 
 
 def set_volume_uuid(raw, new):
-    """Give the one volume of the raw container image the UUID new, in every checksummed superblock copy."""
-    with open(raw, 'r+b') as f:
-        data = bytearray(f.read())
-    if data[32:36] != b'NXSB':
-        raise SystemExit(f'{raw}: no APFS container superblock')
-    size = struct.unpack_from('<I', data, 36)[0]
+    """Give the one volume of the raw container image the UUID new, in every checksummed superblock copy (sparse-safe)."""
     found = set()
-    for block in range(0, len(data) - size + 1, size):
-        if data[block + 32:block + 36] != b'APSB' or fletcher64(data[block + 8:block + size]) != data[block:block + 8]:
-            continue
-        found.add(bytes(data[block + 240:block + 256]))
-        data[block + 240:block + 256] = new.bytes
-        data[block:block + 8] = fletcher64(data[block + 8:block + size])
+    with open(raw, 'r+b') as f:
+        header = f.read(4096)
+        if header[32:36] != b'NXSB':
+            raise SystemExit(f'{raw}: no APFS container superblock')
+        size = struct.unpack_from('<I', header, 36)[0]
+        total = f.seek(0, os.SEEK_END)
+        fd = f.fileno()
+        pos = 0
+        chunk_blocks = max(1, (4 * 1024 * 1024) // size)
+        chunk_bytes = chunk_blocks * size
+        while pos < total:
+            try:
+                data_start = os.lseek(fd, pos, os.SEEK_DATA)
+            except OSError:
+                break
+            data_start = (data_start // size) * size
+            try:
+                data_end = os.lseek(fd, data_start, os.SEEK_HOLE)
+            except OSError:
+                data_end = total
+            data_end = min(total, ((data_end + size - 1) // size) * size)
+            cur = data_start
+            while cur < data_end:
+                n = min(chunk_bytes, data_end - cur)
+                f.seek(cur)
+                buf = bytearray(f.read(n))
+                dirty = False
+                for off in range(0, len(buf) - size + 1, size):
+                    if buf[off + 32:off + 36] != b'APSB' or fletcher64(buf[off + 8:off + size]) != buf[off:off + 8]:
+                        continue
+                    found.add(bytes(buf[off + 240:off + 256]))
+                    buf[off + 240:off + 256] = new.bytes
+                    buf[off:off + 8] = fletcher64(buf[off + 8:off + size])
+                    dirty = True
+                if dirty:
+                    f.seek(cur)
+                    f.write(buf)
+                cur += n
+            pos = data_end
     if len(found) != 1:
         raise SystemExit(f'{raw}: expected one volume, found {len(found)} volume UUIDs')
-    with open(raw, 'r+b') as f:
-        f.write(data)
 
 
 def link_template_files(mount):
