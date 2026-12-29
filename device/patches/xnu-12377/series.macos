@@ -26,3 +26,4 @@ liuqin-mac001-space-row.patch
 liuqin-mac001-prefer-mid.patch
 liuqin-mac001-psci-idle.patch
 liuqin-mac001-little-lightweight.patch
+iokit-platform-serial-string.patch
