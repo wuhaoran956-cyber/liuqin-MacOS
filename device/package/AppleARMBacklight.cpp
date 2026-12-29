@@ -372,11 +372,14 @@ class ShengBacklight : public IOService {
     }
 #endif
     void setLevel(uint32_t value) {
-        const bool wasDark = (target == 0);
+        const bool wasDark = (level == 0 || target == 0);
         if (value > 0) {
             lastLitLevel = value;
             darkWatch = false;
-            if (published && wasDark && sheng_touch_resume) sheng_touch_resume();
+            if (published && wasDark && sheng_touch_resume) {
+                IOLog("liuqin backlight: dark->lit (%u), calling sheng_touch_resume\n", value);
+                sheng_touch_resume();
+            }
         } else if (published) {
             bool counted = false;
             darkFrames = shownFrames(counted);
