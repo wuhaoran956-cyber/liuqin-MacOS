@@ -192,8 +192,6 @@ text_fixups = [
   "dyld_shared_cache_arm64e.03,5de1134,08060037,1f2003d5",
 ]
 kernel_args = [
-  "debug=0x14e",
-  "kt_fixed_zones=120",
   "-no_slto_panic",
   "use_contiguous_hint=0",
   "native-source-storage=1",
@@ -236,7 +234,6 @@ kernel_args = [
   "no-lc=1",
   "gpu-addon=1",
   "ci-mps=0",
-  "log=1",
   "apfs-boot-shim=1",
   "usb=1",
   "adsp=2",
