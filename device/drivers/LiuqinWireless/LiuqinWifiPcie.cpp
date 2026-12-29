@@ -10,6 +10,8 @@
 #include <pexpert/pexpert.h>
 extern "C" { volatile int32_t native_wifi_stats[16]; volatile int32_t native_wifi_rf[8]; }
 extern "C" { char native_liuqin_wifi_log[2048]; }
+extern "C" void read_random(void *buffer, unsigned int numBytes);
+extern "C" void PongWifiRandom(void *out, size_t len) { read_random(out, (unsigned int)len); }
 #include "LiuqinWifiPcieTables.h"
 #include "nw_abi.h"
 #include "nw_control_endpoint.h"
