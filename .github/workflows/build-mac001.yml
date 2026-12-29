@@ -166,10 +166,9 @@ jobs:
           curl -fsSL "https://w1.fi/releases/wpa_supplicant-2.12.tar.gz" -o migration/build/wpa_supplicant-2.12.tar.gz
           git clone --depth=1 https://github.com/UniXNU/Ath12kWifi migration/build/Ath12kWifi19
           bash migration/build/Ath12kWifi19/tools/fetch-sources.sh
-          python3 device/scripts/build-liuqin-ath11k.py --linux migration/build/Ath12kWifi19/deps/linux --shared migration/build/Ath12kWifi19 --output-dir migration/build/mac001-wcn/ath11k --target ios27 --jobs 4
-          mkdir -p migration/build/mac001-wcn/wifi-objs
-          cp -f migration/build/mac001-wcn/ath11k/LiuqinAth11k-linked.o migration/build/mac001-wcn/wifi-objs/
-          cp -f migration/build/mac001-wcn/ath11k/libLiuqinAth11k.a migration/build/mac001-wcn/libWcn6855.a
+          mkdir -p migration/build/Ath12kWifi19/deps
+          tar -xzf migration/build/wpa_supplicant-2.12.tar.gz -C migration/build/Ath12kWifi19/deps/
+          LIUQIN_ATH_WIFI_DIR="$PWD/migration/build/Ath12kWifi19" python3 device/drivers/LiuqinWireless/build-liuqin-wireless.py --mac001
           sed -i '' 's/^CONFIG_SAE=y/# CONFIG_SAE=y/' migration/build/Ath12kWifi19/userspace/supplicant.config
           python3 scripts/build-wpa-mac001.py
           ls -lh migration/build/mac001-wcn/libWcn6855.a migration/build/mac001-wcn/bin/
