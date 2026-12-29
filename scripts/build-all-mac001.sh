@@ -70,7 +70,7 @@ echo "== kernel =="
     > "$LOG_DIR/build-kernel.log" 2>&1 || { tail -40 "$LOG_DIR/build-kernel.log"; exit 1; }
 
 # Root image is only needed if missing; it is generated from the IPSW OS volume.
-if [ ! -f "$OUT/userdata/userdata-root.img" ]; then
+if [ "${SKIP_HFS_ROOT:-0}" != 1 ] && [ ! -f "$OUT/userdata/userdata-root.img" ]; then
     echo "== root image (SHNGROOT) =="
     ( cd "$CORE" && ./unixnu build userdata -D ../device ) > "$LOG_DIR/build-userdata.log" 2>&1
     python3 "$ROOT/scripts/make-hfs-simg-mac001.py" > "$LOG_DIR/make-hfs-simg.log" 2>&1
@@ -90,6 +90,8 @@ for variant in main init; do
 done
 
 echo "== verify + release =="
-python3 "$ROOT/scripts/verify-hfs-mac001.py"
-python3 "$ROOT/scripts/make-release-mac001.py"
+if [ "${SKIP_HFS_ROOT:-0}" != 1 ]; then
+    python3 "$ROOT/scripts/verify-hfs-mac001.py"
+    python3 "$ROOT/scripts/make-release-mac001.py"
+fi
 echo "done: $ROOT/images/shim-boot-liuqin-mac001*.img"
