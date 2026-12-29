@@ -31,6 +31,6 @@ echo "OS image: $DISK"
 echo "UUID: $UUID"
 mkdir -p "$(dirname "$SEED")"
 sudo python3 scripts/make-macos-data-seed.py "$DISK" "$SEED" \
-    --gib 14 --volume-uuid "$UUID" --skip-setup --auto-login \
-    --user 'unixnu:liuqin-mac001-test'
+    --gib 200 --volume-uuid "$UUID" --skip-setup --auto-login \
+    --user 'unixnu:114514'
 echo "seed ready: $SEED"
