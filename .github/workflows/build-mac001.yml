@@ -17,6 +17,11 @@ on:
         required: false
         default: false
         type: boolean
+      skip_hfs_root:
+        description: "Skip 16 GiB HFS root image build & upload (fast boot-only update)"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -158,8 +163,11 @@ jobs:
           curl -fsSL "https://gitlab.com/kernel-firmware/linux-firmware/-/raw/main/ath11k/WCN6855/hw2.0/board-2.bin" -o migration/build/board-2.bin
           curl -fsSL "https://w1.fi/releases/wpa_supplicant-2.12.tar.gz" -o migration/build/wpa_supplicant-2.12.tar.gz
           git clone --depth=1 https://github.com/UniXNU/Ath12kWifi migration/build/Ath12kWifi19
-          UNIXNU_XNU_ARCH=arm64e UNIXNU_IOS_VERSION=27.0 PYTHONPATH=migration/scripts:core/UniXNU/scripts python3 core/mac-inputs/scripts/build-ath12k-wifi.py migration/build/Ath12kWifi19 migration/build/mac001-wcn/wifi-objs
-          llvm-ar rcsD migration/build/mac001-wcn/libWcn6855.a migration/build/mac001-wcn/wifi-objs/*.o
+          bash migration/build/Ath12kWifi19/tools/fetch-sources.sh
+          python3 device/scripts/build-liuqin-ath11k.py --linux migration/build/Ath12kWifi19/deps/linux --shared migration/build/Ath12kWifi19 --output-dir migration/build/mac001-wcn/ath11k --target ios27 --jobs 4
+          mkdir -p migration/build/mac001-wcn/wifi-objs
+          cp -f migration/build/mac001-wcn/ath11k/LiuqinAth11k-linked.o migration/build/mac001-wcn/wifi-objs/
+          cp -f migration/build/mac001-wcn/ath11k/libLiuqinAth11k.a migration/build/mac001-wcn/libWcn6855.a
           sed -i '' 's/^CONFIG_SAE=y/# CONFIG_SAE=y/' migration/build/Ath12kWifi19/userspace/supplicant.config
           python3 scripts/build-wpa-mac001.py
           ls -lh migration/build/mac001-wcn/libWcn6855.a migration/build/mac001-wcn/bin/
@@ -188,7 +196,7 @@ jobs:
       - name: Build all mac001 images (kernel, NativeMetal, HFS root, shim-boot)
         run: |
           source ./env.sh
-          bash scripts/build-all-mac001.sh
+          SKIP_HFS_ROOT=${{ inputs.skip_hfs_root && '1' || '0' }} bash scripts/build-all-mac001.sh
           ls -lh images/ releases/ 2>/dev/null || true
           df -h /
 
@@ -203,7 +211,7 @@ jobs:
           retention-days: 7
 
       - name: Upload HFS root image (simg)
-        if: success()
+        if: success() && !inputs.skip_hfs_root
         uses: actions/upload-artifact@v4
         with:
           name: liuqin-mac001-hfs-root
