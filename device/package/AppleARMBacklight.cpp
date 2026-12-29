@@ -45,6 +45,7 @@ extern "C" {volatile int32_t native_backlight_request[6];}
 extern "C" int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *) __attribute__((weak_import));
 // The frames the display shows (GopFramebuffer NativeLegacyDisplay.cpp): [7] copies, [9] flips, [10] latches.
 extern "C" volatile uint32_t native_legacy_swapstat[16] __attribute__((weak_import));
+extern "C" void sheng_touch_resume(void) __attribute__((weak_import));
 
 namespace {
 // Xiaomi Pad 6 Pro (liuqin, SM8475): single Kinetic KTZ8866 at I2C 0x11 on i2c1@984000 (QUPv3 wrap0 SE1, GIC_SPI 602).
@@ -371,9 +372,11 @@ class ShengBacklight : public IOService {
     }
 #endif
     void setLevel(uint32_t value) {
+        const bool wasDark = (target == 0);
         if (value > 0) {
             lastLitLevel = value;
             darkWatch = false;
+            if (published && wasDark && sheng_touch_resume) sheng_touch_resume();
         } else if (published) {
             bool counted = false;
             darkFrames = shownFrames(counted);
