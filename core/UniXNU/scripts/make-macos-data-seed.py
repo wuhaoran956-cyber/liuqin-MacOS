@@ -309,16 +309,23 @@ def link_template_files(mount):
 
 @contextlib.contextmanager
 def new_volume(path, size):
-    subprocess.run(['hdiutil', 'create', '-size', size, '-layout', 'NONE', '-fs', 'APFS',
-                    '-volname', 'Data', '-type', 'UDTO', path], check=True)
+    unit = 1024**3 if size.lower().endswith('g') else 1024**2
+    nbytes = int(size[:-1]) * unit
+    with open(path, 'wb') as f:
+        f.truncate(nbytes)
+    attached = plistlib.loads(subprocess.check_output(
+        ['hdiutil', 'attach', '-imagekey', 'diskimage-class=CRawDiskImage',
+         '-nomount', '-plist', str(path)]))
+    dev = attached['system-entities'][0]['dev-entry']
     mount = path.with_suffix('.mount')
     mount.mkdir()
-    attached = plistlib.loads(subprocess.check_output(['hdiutil', 'attach', '-nobrowse', '-owners', 'on',
-                                                       '-mountpoint', mount, '-plist', path]))
     try:
+        subprocess.run(['newfs_apfs', '-v', 'Data', dev], check=True)
+        subprocess.run(['mount', '-t', 'apfs', '-o', 'nobrowse', dev, str(mount)], check=True)
         yield mount
     finally:
-        subprocess.run(['hdiutil', 'detach', attached['system-entities'][0]['dev-entry']], check=True)
+        subprocess.run(['umount', str(mount)], check=False)
+        subprocess.run(['hdiutil', 'detach', dev], check=True)
 
 
 def prepare_output_directory(directory, owner):
