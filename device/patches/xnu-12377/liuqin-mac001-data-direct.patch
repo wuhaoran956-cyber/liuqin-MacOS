@@ -13,7 +13,7 @@
 +	PE_parse_boot_argn("data-reset", &reset, sizeof(reset));
 +	if (native_data_persist_state != (reset == 1 ? 3u : 2u) ||
 +	    native_data_persist_gpt || native_data_persist_gpt_after ||
-+	    native_data_persist_first_lba != 57799562ULL || native_data_persist_pages != 3670016ULL) {
++	    native_data_persist_first_lba < 2758144ULL || native_data_persist_pages < 3670016ULL) {
 +		panic("liuqin: Data requires hfs direct mode; state=%u header=%u lba=%llu pages=%llu gpt=%u/%u reset=%u",
 +		    native_data_persist_state, native_data_persist_header, native_data_persist_first_lba,
 +		    native_data_persist_pages, native_data_persist_gpt, native_data_persist_gpt_after, reset);
