@@ -44,7 +44,7 @@ extern "C" uint32_t qcom_ucsi_tick(uint8_t *) __attribute__((weak_import));
 extern "C" bool qcom_ucsi_polling(void) __attribute__((weak_import));
 extern "C" uint32_t qcom_ucsi_request_data_host(uint8_t *) __attribute__((weak_import));
 extern "C" int qcom_ucsi_data_host(void) __attribute__((weak_import));
-extern "C" void qcom_ucsi_data_host_again(void) __attribute__((weak_import));
+extern "C" __attribute__((weak)) void qcom_ucsi_data_host_again(void) {}
 extern "C" bool qcom_ucsi_connection(uint32_t *, uint32_t *) __attribute__((weak_import));
 extern "C" ShengAdspChannel *sheng_adsp_channel(const char *, uint32_t, uint32_t, int, const ShengAdspClient *, void *) __attribute__((weak_import));
 extern "C" int sheng_adsp_send(ShengAdspChannel *, const void *, uint32_t) __attribute__((weak_import));
@@ -69,6 +69,7 @@ extern "C" {volatile int32_t native_charger_stats[16];}
 // temperature, hundredths, [39] permissions given, [40] the end of a running fast charge (ChargeStopNone...), [41] how many were seen to
 // end, [42] how often one that stayed at its lowest current was begun once more, [43] the level of the current limit the firmware holds
 extern "C" {volatile int32_t native_charger_auth_stats[44];}
+extern "C" {volatile int32_t native_charger_auth_dbg[64];}
 
 namespace {
 // The keyboard thread only writes atomics. This service and its event source live for the platform lifetime.
