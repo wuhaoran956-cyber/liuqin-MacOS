@@ -1054,13 +1054,22 @@ static void touchThread(void *, wait_result_t) {
                 // peeking fw_info or frame counters can still look alive while no touch interrupts are generated.
                 native_touch_wake_diag[0] = native_touch_wake_diag[0] + 1;
                 native_touch_wake_diag[2] = native_touch_wake_diag[2] + 1;
-                IOSleep(40);
+                IOSleep(300);
                 if (prevCount > 0) {nvt_contact none = {}; publish(0, &none); prevCount = 0;}
-                int rc = haveActiveFw ? nvt_download_firmware(&s->chip, &activeFw) : NVT_ERR_FW;
+                const bool savedSpiSleep = gSpiWait.armed;
+                gSpiWait.armed = false;
+                int rc = NVT_ERR_FW;
+                for (unsigned tries = 0; tries < 12u && haveActiveFw; ++tries) {
+                    rc = nvt_identify(&s->chip);
+                    if (!rc) rc = nvt_download_firmware(&s->chip, &activeFw);
+                    if (!rc) break;
+                    IOSleep(200);
+                }
+                gSpiWait.armed = savedSpiSleep;
                 if (!rc) {struct nvt_fw_info wi = {}; rc = nvt_get_fw_info(&s->chip, &wi); if (!rc) info = wi;}
                 native_touch_wake_diag[4] = (uint32_t)rc;
                 if (!rc) native_touch_wake_diag[3] = native_touch_wake_diag[3] + 1;
-                IOLog("liuqin touch: wake unconditional firmware reload rc=%d\n", rc);
+                IOLog("liuqin touch: wake identify+reload rc=%d\n", rc);
                 touchRearmIrqPin();
                 uint8_t ack = 0xff;
                 const int prc = touchSendPenEnable(s->chip, ack);
