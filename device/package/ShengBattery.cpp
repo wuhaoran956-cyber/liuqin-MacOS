@@ -36,7 +36,13 @@ extern "C" {
 }
 #include "BatteryReserve.h"
 #include "ConnectorTemp.h"
-
+struct lq_power {int64_t in_mw, battery_mw, load_mw;};
+static inline struct lq_power lq_power_flow(int external, int usb_mv, int usb_ma, int battery_mv, int battery_ma) {
+    struct lq_power p = {0, (int64_t)battery_mv * battery_ma / 1000, 0};
+    if (external && usb_mv > 0 && usb_ma > 0) p.in_mw = (int64_t)usb_mv * usb_ma / 1000;
+    if (p.in_mw > p.battery_mw) p.load_mw = p.in_mw - p.battery_mw;
+    return p;
+}
 extern "C" void qcom_dwc3_vbus(int) __attribute__((weak_import));
 // The USB-C owner (32779) shares this channel: QcomDwc3 asks what is on the cable over UCSI.
 extern "C" uint32_t qcom_ucsi_start(uint8_t *) __attribute__((weak_import));
