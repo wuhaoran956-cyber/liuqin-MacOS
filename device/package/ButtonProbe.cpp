@@ -26,6 +26,7 @@ extern "C" {
 
 extern "C" int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *) __attribute__((weak_import));
 extern "C" volatile int32_t native_backlight_stats[8] __attribute__((weak_import));
+extern "C" void sheng_touch_resume(void) __attribute__((weak_import));
 // [0] stage (1 mapped, 2 configured, 3 armed, -9 masked after an interrupt storm, other negatives: the step that failed), [1] interrupts, [2] reports, [3] pressed mask,
 // [4] power APID, [5] GPIO APID, [6] interrupts of other APIDs cleared, [7] PDC version, [8] last error, [9] spurious interrupts
 extern "C" {volatile int32_t native_buttons_stats[10];}
@@ -281,6 +282,7 @@ void buttonsThread(void *, wait_result_t) {
         if (!swallow) {
             if ((mask & kReportPower) && !(last & kReportPower)) {
                 powerHoldUntil = nowAbs + powerHoldDelta;
+                if (sheng_touch_resume) sheng_touch_resume();
             } else if (!(mask & kReportPower) && (last & kReportPower) && powerHoldUntil && nowAbs < powerHoldUntil) {
                 mask |= kReportPower;
             } else if (!(mask & kReportPower) || nowAbs >= powerHoldUntil) {
