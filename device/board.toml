@@ -222,7 +222,6 @@ kernel_args = [
   "cpufreq=4",
   "cpufreq-l3=1",
   "smp=1",
-  "dpu-scanout=0",
   "gpu-power=9",
   "gpu-metal=1",
   "gpu-dcvs=1",
@@ -251,7 +250,7 @@ kernel_args = [
   "ca-free-wakeup=1",
   "armcpu-self-ipi=1",
   "armcpu-edge=1",
-  "vmm-hide=AppleIDSettings,akd,adid,fairplayd,fairplaydeviceidentityd,appstoreagent,cloudd",
+  "vmm-hide=AppleIDSettings,akd,adid,appstoreagent,cloudd",
 ]
 
 [payload.runtime]
