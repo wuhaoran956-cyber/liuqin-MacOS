@@ -193,6 +193,8 @@ text_fixups = [
 ]
 kernel_args = [
   "-no_slto_panic",
+  "kt_fixed_zones=120",
+  "debug=0x14e",
   "use_contiguous_hint=0",
   "native-source-storage=1",
   "native-ufs-root=1",
