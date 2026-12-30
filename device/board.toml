@@ -241,6 +241,7 @@ kernel_args = [
   "audio=5",
   "wifi=1",
   # Start the built-in identity interface for TimeSync even without Wi-Fi.
+  "log=1",
   "ethernet=1",
   "bluetooth=1",
   "board-clock=3",
