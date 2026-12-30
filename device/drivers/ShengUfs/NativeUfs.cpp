@@ -1774,8 +1774,8 @@ extern "C" int native_ufs_store_open (uint64_t blocks, uint64_t *firstLba, const
   if (!storeMode ()) reason = "off";
   else if (!gStoreGeometry.valid || !gHost.ready) reason = "no root layout";
   // 14 GiB Data seed: 3,670,016 pages + 112 bitmap blocks + 1 header block = 3,670,129 blocks.
-  else if (strcmp(rootPartitionName(), "hfs") || gStoreGeometry.first != 53343227ULL || gStoreGeometry.last != 61731834ULL ||
-           blocks != 3670129ULL || reserveBlocks() != 262144ULL) reason = "unexpected hfs Data geometry";
+  else if (strcmp(rootPartitionName(), "hfs") || gStoreGeometry.first < 2758144ULL || gStoreGeometry.last != 61731834ULL ||
+           reserveBlocks() != 262144ULL) reason = "unexpected hfs Data geometry";
   else if (native_data_persist_gpt) reason = "hfs GPT changed before Data open";
   else if (gStoreRegionBlocks) reason = "already open";
   else {
@@ -2008,7 +2008,7 @@ extern "C" int native_ufs_log_open (uint64_t *firstLba, uint64_t *blocks, const 
   int ok = 0;
   if (!logMode ()) reason = "off";
   else if (!gStoreGeometry.valid || !gHost.ready) reason = "no root layout";
-  else if (strcmp(rootPartitionName(), "hfs") || gStoreGeometry.first != 53343227ULL ||
+  else if (strcmp(rootPartitionName(), "hfs") || gStoreGeometry.first < 2758144ULL ||
            gStoreGeometry.last != 61731834ULL) reason = "unexpected mac001 hfs layout";
   else if (gLogRegionBlocks) reason = "already open";
   else {
