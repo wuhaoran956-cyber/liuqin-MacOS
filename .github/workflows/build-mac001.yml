@@ -81,11 +81,16 @@ jobs:
           xcodebuild -version
 
           link_tool() {
-            local src="$1" name="$2"
+            local src="$1" name="$2" dest
             [ -e "$src" ] || return 0
             sudo mkdir -p "$BREW_PREFIX/bin" /usr/local/bin
-            sudo ln -sf "$src" "$BREW_PREFIX/bin/$name"
-            sudo ln -sf "$src" "/usr/local/bin/$name"
+            for dest in "$BREW_PREFIX/bin/$name" "/usr/local/bin/$name"; do
+              # Intel Homebrew prefix is /usr/local; never replace a binary with a symlink to itself.
+              if [ "$src" = "$dest" ] || [ "$src" -ef "$dest" ]; then
+                continue
+              fi
+              sudo ln -sf "$src" "$dest"
+            done
           }
 
           pip_install() {
@@ -218,19 +223,24 @@ jobs:
             [ "$ARCH" = "arm64" ] && IPSW_ARCH="arm64" || IPSW_ARCH="x86_64"
             IPSW_URL=$(curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" https://api.github.com/repos/blacktop/ipsw/releases/latest | python3 -c "import sys,json; d=json.load(sys.stdin); print([a['browser_download_url'] for a in d['assets'] if a['name'].startswith('ipsw_') and 'macOS_${IPSW_ARCH}.tar.gz' in a['name']][0])")
             echo "Downloading ipsw from $IPSW_URL"
-            curl -sL "$IPSW_URL" | sudo tar -xz -C "$BREW_PREFIX/bin" ipsw
-            if [ ! -x "$BREW_PREFIX/bin/ipsw" ]; then
-              FOUND_IPSW=$(find "$BREW_PREFIX/bin" /tmp -name ipsw -type f | head -n1 || true)
-              if [ -n "$FOUND_IPSW" ]; then
-                sudo cp -L "$FOUND_IPSW" "$BREW_PREFIX/bin/ipsw"
-                sudo chmod +x "$BREW_PREFIX/bin/ipsw"
-              fi
+            curl -fsSL "$IPSW_URL" -o /tmp/ipsw.tar.gz
+            rm -rf /tmp/ipsw_pkg
+            mkdir -p /tmp/ipsw_pkg
+            tar -xzf /tmp/ipsw.tar.gz -C /tmp/ipsw_pkg
+            FOUND_IPSW=$(find /tmp/ipsw_pkg -name ipsw -type f | head -n1 || true)
+            if [ -z "$FOUND_IPSW" ]; then
+              echo "::error::ipsw binary missing from $IPSW_URL"
+              tar -tzf /tmp/ipsw.tar.gz || true
+              exit 1
             fi
-            sudo ln -sf "$BREW_PREFIX/bin/ipsw" /usr/local/bin/ipsw
+            sudo cp -L "$FOUND_IPSW" "$BREW_PREFIX/bin/ipsw"
+            sudo chmod +x "$BREW_PREFIX/bin/ipsw"
+            link_tool "$BREW_PREFIX/bin/ipsw" ipsw
+            rm -rf /tmp/ipsw.tar.gz /tmp/ipsw_pkg
           fi
           hash -r
           command -v ipsw
-          ipsw --version || true
+          ipsw --version || ipsw version || true
 
           # LunarG Vulkan SDK is a universal macOS prebuilt and includes glslangValidator, spirv-val and glslc.
           if ! command -v glslangValidator >/dev/null 2>&1 || ! command -v spirv-val >/dev/null 2>&1 || ! command -v glslc >/dev/null 2>&1; then
