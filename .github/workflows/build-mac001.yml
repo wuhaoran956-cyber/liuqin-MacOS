@@ -31,11 +31,12 @@ env:
   HOMEBREW_NO_INSTALL_CLEANUP: 1
   HOMEBREW_NO_ENV_HINTS: 1
   HOMEBREW_NO_INSTALLED_DEPENDENCY_CHECK: 1
+  HOMEBREW_FORCE_BOTTLE: 1
 
 jobs:
   build:
     runs-on: ${{ inputs.runner || 'macos-26' }}
-    timeout-minutes: 240
+    timeout-minutes: 360
     steps:
       - name: Checkout liuqin-MacOS
         uses: actions/checkout@v4
@@ -49,21 +50,79 @@ jobs:
           path: migration/build/_priv_fw
 
       - name: Select Xcode & fast-install missing build dependencies
+        timeout-minutes: 30
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -eu
           df -h /
-          echo "runner arch: $(uname -m)"
+          echo "runner arch: $(uname -m)  macOS: $(sw_vers -productVersion)"
           BREW_PREFIX="$(brew --prefix)"
           echo "Homebrew prefix: $BREW_PREFIX"
           echo "$BREW_PREFIX/bin" >> "$GITHUB_PATH"
           export PATH="$BREW_PREFIX/bin:$PATH"
-          XCODE_APP=$(ls -d /Applications/Xcode_26*.app /Applications/Xcode*.app 2>/dev/null | sort -V | tail -n1)
+          echo "== brew list (formulae) =="
+          brew list --formula || true
+          echo "== tools at start of step =="
+          for t in cmake ninja meson dtc mtools 7z 7zz glslangValidator spirv-val glslc \
+                   pkg-config pkgconf zstd nasm unifdef flex bison llvm-ar llvm-nm \
+                   llvm-objcopy ld.lld ipsw python3 pip3 rustup rustc cargo; do
+            if command -v "$t" >/dev/null 2>&1; then
+              echo "HAVE $t -> $(command -v "$t")"
+            else
+              echo "MISS $t"
+            fi
+          done
+          bison --version 2>/dev/null | head -1 || echo "MISS bison version"
+
+          XCODE_APP=$(ls -d /Applications/Xcode_26*.app /Applications/Xcode*.app 2>/dev/null | sort -V | tail -n1 || true)
           echo "Using Xcode: $XCODE_APP"
           sudo xcode-select -s "$XCODE_APP/Contents/Developer"
           xcodebuild -version
 
-          # Use rustup llvm-tools-preview for llvm-objcopy & ld.lld (zero LLVM source compile!)
+          link_tool() {
+            local src="$1" name="$2"
+            [ -e "$src" ] || return 0
+            sudo mkdir -p "$BREW_PREFIX/bin" /usr/local/bin
+            sudo ln -sf "$src" "$BREW_PREFIX/bin/$name"
+            sudo ln -sf "$src" "/usr/local/bin/$name"
+          }
+
+          pip_install() {
+            python3 -m pip install --upgrade "$@" \
+              || python3 -m pip install --user --upgrade "$@" \
+              || python3 -m pip install --break-system-packages --upgrade "$@"
+          }
+
+          brew_bottle() {
+            local pkg="$1"
+            echo "brew install --force-bottle $pkg"
+            if brew install --force-bottle "$pkg"; then
+              return 0
+            fi
+            echo "Bottle install of $pkg failed; retrying without dependency upgrades"
+            if brew install --force-bottle --ignore-dependencies "$pkg"; then
+              return 0
+            fi
+            echo "::error::Homebrew has no usable bottle for $pkg on $(uname -m) macOS $(sw_vers -productVersion). Refusing to compile it from source."
+            return 1
+          }
+
+          # Prebuilt meson/ninja/cmake wheels. Homebrew meson pulls python@3.x, which has no Intel macOS bottle.
+          PY_SCRIPTS=$(python3 -c 'import sysconfig; print(sysconfig.get_path("scripts"))')
+          USER_SCRIPTS=$(python3 -c 'import site; print(site.getuserbase() + "/bin")')
+          echo "$PY_SCRIPTS" >> "$GITHUB_PATH"
+          echo "$USER_SCRIPTS" >> "$GITHUB_PATH"
+          export PATH="$USER_SCRIPTS:$PY_SCRIPTS:$PATH"
+          PIP_PKGS=(mako PyYAML packaging)
+          command -v meson >/dev/null 2>&1 || PIP_PKGS+=(meson)
+          command -v ninja >/dev/null 2>&1 || PIP_PKGS+=(ninja)
+          command -v cmake >/dev/null 2>&1 || PIP_PKGS+=(cmake)
+          echo "pip install: ${PIP_PKGS[*]}"
+          pip_install "${PIP_PKGS[@]}"
+          hash -r
+
+          # rustup llvm-tools-preview supplies llvm-objcopy, llvm-ar, llvm-nm and ld.lld.
           if ! command -v rustup >/dev/null 2>&1; then
             curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
             export PATH="$HOME/.cargo/bin:$PATH"
@@ -97,6 +156,13 @@ jobs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           echo "$LLVM_BIN" >> "$GITHUB_PATH"
           echo "LLD=$BREW_PREFIX/bin/ld.lld" >> "$GITHUB_ENV"
+          hash -r
+          for t in llvm-objcopy llvm-ar llvm-nm ld.lld; do
+            if ! command -v "$t" >/dev/null 2>&1; then
+              echo "::error::$t is missing after linking rustup llvm-tools; refusing to brew install llvm"
+              exit 1
+            fi
+          done
 
           # Prebuilt ipsw binary from blacktop/ipsw releases (2 seconds)
           if ! command -v ipsw >/dev/null 2>&1; then
@@ -107,11 +173,11 @@ jobs:
             curl -sL "$IPSW_URL" | sudo tar -xz -C "$BREW_PREFIX/bin" ipsw
           fi
 
-          # Prebuilt glslangValidator & spirv-val via LunarG Vulkan SDK when the macOS package is usable.
-          if ! command -v glslangValidator >/dev/null 2>&1 || ! command -v spirv-val >/dev/null 2>&1; then
+          # LunarG Vulkan SDK is a universal macOS prebuilt and includes glslangValidator, spirv-val and glslc.
+          if ! command -v glslangValidator >/dev/null 2>&1 || ! command -v spirv-val >/dev/null 2>&1 || ! command -v glslc >/dev/null 2>&1; then
             VK_VER=$(curl -sL https://vulkan.lunarg.com/sdk/latest/mac.txt | tr -d '[:space:]' || true)
             if [ -n "$VK_VER" ]; then
-              echo "Installing prebuilt Vulkan SDK $VK_VER for glslangValidator & spirv-val..."
+              echo "Installing prebuilt Vulkan SDK $VK_VER for glslangValidator, spirv-val and glslc..."
               if curl -fsSL "https://sdk.lunarg.com/sdk/download/${VK_VER}/mac/vulkansdk-macos-${VK_VER}.zip" -o /tmp/vulkansdk.zip; then
                 unzip -q /tmp/vulkansdk.zip -d /tmp/vk_extract
                 VK_APP=$(find /tmp/vk_extract -maxdepth 2 -name "*.app" | head -n1)
@@ -120,18 +186,16 @@ jobs:
                   "$VK_BIN" --root "$HOME/VulkanSDK" --accept-licenses --default-answer --confirm-command install com.lunarg.vulkan.core || true
                 fi
                 rm -rf /tmp/vulkansdk.zip /tmp/vk_extract
-                for tool in glslangValidator spirv-val; do
+                for tool in glslangValidator spirv-val glslc; do
                   FOUND=$(find "$HOME/VulkanSDK" -name "$tool" \( -type f -o -type l \) | head -n1)
                   if [ -n "$FOUND" ]; then
-                    sudo ln -sf "$FOUND" "$BREW_PREFIX/bin/$tool"
-                    sudo ln -sf "$FOUND" "/usr/local/bin/$tool"
+                    link_tool "$FOUND" "$tool"
                   fi
                 done
                 if ! command -v glslangValidator >/dev/null 2>&1; then
                   GLSL_BIN=$(find "$HOME/VulkanSDK" -name "glslang" \( -type f -o -type l \) | head -n1)
                   if [ -n "$GLSL_BIN" ]; then
-                    sudo ln -sf "$GLSL_BIN" "$BREW_PREFIX/bin/glslangValidator"
-                    sudo ln -sf "$GLSL_BIN" /usr/local/bin/glslangValidator
+                    link_tool "$GLSL_BIN" glslangValidator
                   fi
                 fi
               fi
@@ -151,54 +215,97 @@ jobs:
             sudo chmod +x /usr/local/bin/glslangValidator
             rm -rf /tmp/glslang_pkg
           fi
+          hash -r
 
-          # Only brew-install lightweight tools that are genuinely missing (never touch cmake/llvm/lld
-          # unless TurnipMetal needs a tool the rust llvm-tools set does not provide).
+          # Remaining host tools: bottle-only Homebrew. Never request cmake/llvm/meson/ninja/shaderc/glslang/spirv-tools.
           MISSING=()
           command -v dtc >/dev/null 2>&1 || MISSING+=(dtc)
-          command -v ninja >/dev/null 2>&1 || MISSING+=(ninja)
           command -v mtools >/dev/null 2>&1 || MISSING+=(mtools)
           command -v 7z >/dev/null 2>&1 || command -v 7zz >/dev/null 2>&1 || MISSING+=(p7zip)
-          command -v glslangValidator >/dev/null 2>&1 || MISSING+=(glslang)
-          command -v spirv-val >/dev/null 2>&1 || MISSING+=(spirv-tools)
-          command -v cmake >/dev/null 2>&1 || MISSING+=(cmake)
           command -v pkg-config >/dev/null 2>&1 || command -v pkgconf >/dev/null 2>&1 || MISSING+=(pkgconf)
-          command -v shaderc >/dev/null 2>&1 || command -v glslc >/dev/null 2>&1 || MISSING+=(shaderc)
           command -v zstd >/dev/null 2>&1 || MISSING+=(zstd)
           command -v nasm >/dev/null 2>&1 || MISSING+=(nasm)
           command -v unifdef >/dev/null 2>&1 || MISSING+=(unifdef)
-          command -v meson >/dev/null 2>&1 || MISSING+=(meson)
           command -v flex >/dev/null 2>&1 || MISSING+=(flex)
-          command -v llvm-ar >/dev/null 2>&1 || MISSING+=(llvm)
-          command -v llvm-nm >/dev/null 2>&1 || MISSING+=(llvm)
           BISON_VER=$(bison --version 2>/dev/null | head -1 | sed -nE 's/.* ([0-9]+\.[0-9]+).*/\1/p')
           if [ -z "$BISON_VER" ] || [ "$(printf '%s\n3.7\n' "$BISON_VER" | sort -V | head -1)" != "3.7" ]; then
             MISSING+=(bison)
           fi
+          echo "Missing brew packages after prebuilts: ${MISSING[*]:-none}"
+          BOTTLE_FAILED=()
           if [ "${#MISSING[@]}" -gt 0 ]; then
-            UNIQ=()
             for pkg in "${MISSING[@]}"; do
-              skip=0
-              for seen in "${UNIQ[@]+"${UNIQ[@]}"}"; do
-                [ "$seen" = "$pkg" ] && skip=1 && break
-              done
-              [ "$skip" = 0 ] && UNIQ+=("$pkg")
+              if ! brew_bottle "$pkg"; then
+                BOTTLE_FAILED+=("$pkg")
+              fi
             done
-            MISSING=("${UNIQ[@]}")
           fi
-          echo "Missing brew packages: ${MISSING[*]:-none}"
-          if [ "${#MISSING[@]}" -gt 0 ]; then
-            brew install "${MISSING[@]}"
+
+          # mtools currently has no Intel macOS bottle. Yesterday's Intel runner built 4.0.50 from source in ~1 min.
+          if ! command -v mtools >/dev/null 2>&1; then
+            echo "Building GNU mtools from the official source tarball (small package; Homebrew has no Intel bottle)"
+            MTOOLS_VER=4.0.49
+            curl -fsSL "https://ftp.gnu.org/gnu/mtools/mtools-${MTOOLS_VER}.tar.gz" -o /tmp/mtools.tar.gz
+            rm -rf /tmp/mtools-src
+            mkdir -p /tmp/mtools-src
+            tar -xzf /tmp/mtools.tar.gz -C /tmp/mtools-src --strip-components=1
+            ( cd /tmp/mtools-src && ./configure --prefix="$BREW_PREFIX" --sysconfdir="$BREW_PREFIX/etc" --without-x LIBS=-liconv && make -j"$(sysctl -n hw.ncpu)" && sudo make install )
+            rm -rf /tmp/mtools.tar.gz /tmp/mtools-src
           fi
+
+          # flex: accept the macOS copy if Homebrew has no bottle.
+          if ! command -v flex >/dev/null 2>&1 && [ -x /usr/bin/flex ]; then
+            echo "Using system flex at /usr/bin/flex"
+            link_tool /usr/bin/flex flex
+          fi
+          if ! command -v flex >/dev/null 2>&1; then
+            echo "Building flex from the official source tarball"
+            FLEX_VER=2.6.4
+            curl -fsSL "https://github.com/westes/flex/releases/download/v${FLEX_VER}/flex-${FLEX_VER}.tar.gz" -o /tmp/flex.tar.gz
+            rm -rf /tmp/flex-src
+            mkdir -p /tmp/flex-src
+            tar -xzf /tmp/flex.tar.gz -C /tmp/flex-src --strip-components=1
+            ( cd /tmp/flex-src && ./configure --prefix="$BREW_PREFIX" && make -j"$(sysctl -n hw.ncpu)" && sudo make install )
+            rm -rf /tmp/flex.tar.gz /tmp/flex-src
+          fi
+
+          if [ "${#BOTTLE_FAILED[@]}" -gt 0 ]; then
+            STILL=()
+            for pkg in "${BOTTLE_FAILED[@]}"; do
+              case "$pkg" in
+                mtools) command -v mtools >/dev/null 2>&1 || STILL+=("$pkg") ;;
+                flex) command -v flex >/dev/null 2>&1 || STILL+=("$pkg") ;;
+                p7zip) command -v 7z >/dev/null 2>&1 || command -v 7zz >/dev/null 2>&1 || STILL+=("$pkg") ;;
+                pkgconf) command -v pkg-config >/dev/null 2>&1 || command -v pkgconf >/dev/null 2>&1 || STILL+=("$pkg") ;;
+                bison)
+                  BISON_VER=$(bison --version 2>/dev/null | head -1 | sed -nE 's/.* ([0-9]+\.[0-9]+).*/\1/p')
+                  if [ -z "$BISON_VER" ] || [ "$(printf '%s\n3.7\n' "$BISON_VER" | sort -V | head -1)" != "3.7" ]; then
+                    STILL+=("$pkg")
+                  fi
+                  ;;
+                *) command -v "$pkg" >/dev/null 2>&1 || STILL+=("$pkg") ;;
+              esac
+            done
+            if [ "${#STILL[@]}" -gt 0 ]; then
+              echo "::error::No Homebrew bottle and no prebuilt fallback for: ${STILL[*]}"
+              exit 1
+            fi
+          fi
+
           if [ -d /usr/local/opt/bison/bin ]; then echo "/usr/local/opt/bison/bin" >> "$GITHUB_PATH"; fi
           if [ -d /opt/homebrew/opt/bison/bin ]; then echo "/opt/homebrew/opt/bison/bin" >> "$GITHUB_PATH"; fi
           if [ -d "$BREW_PREFIX/opt/bison/bin" ]; then echo "$BREW_PREFIX/opt/bison/bin" >> "$GITHUB_PATH"; fi
           if [ -d /usr/local/opt/llvm/bin ]; then echo "/usr/local/opt/llvm/bin" >> "$GITHUB_PATH"; fi
           if [ -d /opt/homebrew/opt/llvm/bin ]; then echo "/opt/homebrew/opt/llvm/bin" >> "$GITHUB_PATH"; fi
-          python3 -m pip install --upgrade mako PyYAML packaging
+          hash -r
           echo "post-install arch=$(uname -m) brew=$BREW_PREFIX"
-          command -v glslangValidator; command -v spirv-val; command -v llvm-objcopy; command -v ld.lld
-          command -v meson; command -v ninja; command -v cmake; command -v llvm-ar; command -v llvm-nm
+          for t in glslangValidator spirv-val llvm-objcopy ld.lld meson ninja cmake llvm-ar llvm-nm dtc mtools bison flex; do
+            command -v "$t"
+          done
+          if ! command -v glslangValidator >/dev/null 2>&1 || ! command -v spirv-val >/dev/null 2>&1; then
+            echo "::error::glslangValidator or spirv-val is still missing after the Vulkan SDK / Khronos prebuilt install"
+            exit 1
+          fi
 
       - name: Stage WCN6855 Wi-Fi & QCA6490 Bluetooth stack
         if: ${{ inputs.with_wireless }}
