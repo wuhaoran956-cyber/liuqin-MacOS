@@ -322,6 +322,8 @@ static bool sr_dict_bool(NSDictionary *dict, NSString *key, bool fallback) {
 
 static void sr_load_config(NSString *path, SrConfig *cfg, SrConfigLists *lists) {
     *cfg = sr_config_default();
+    /* liuqin: open no application by itself; MaxApps in the configuration file asks for some. */
+    cfg->max_apps = 0u;
     sr_config_lists_init(lists);
 
     if (!path || ![[NSFileManager defaultManager] fileExistsAtPath:path]) {
