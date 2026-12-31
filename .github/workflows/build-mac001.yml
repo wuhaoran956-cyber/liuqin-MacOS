@@ -133,6 +133,48 @@ jobs:
             return 1
           }
 
+          # Homebrew rust's cargo rejects `cargo +1.98.0`. The Metal bridge needs the rustup proxy.
+          cargo_is_rustup_proxy() {
+            local cargo_bin="$1"
+            [ -x "$cargo_bin" ] || return 1
+            "$cargo_bin" +1.98.0 --version >/dev/null 2>&1
+          }
+
+          ensure_rustup_proxies() {
+            local rustup_bin proxy_dir keg cand
+            rustup_bin=$(command -v rustup)
+            proxy_dir="$HOME/.cargo/bin"
+            mkdir -p "$proxy_dir"
+            if ! cargo_is_rustup_proxy "$proxy_dir/cargo"; then
+              keg="$(brew --prefix rustup 2>/dev/null || true)/bin"
+              for cand in "$keg" /usr/local/opt/rustup/bin /opt/homebrew/opt/rustup/bin; do
+                if cargo_is_rustup_proxy "$cand/cargo" && [ -x "$cand/rustc" ]; then
+                  ln -sfn "$cand/cargo" "$proxy_dir/cargo"
+                  ln -sfn "$cand/rustc" "$proxy_dir/rustc"
+                  break
+                fi
+              done
+            fi
+            if ! cargo_is_rustup_proxy "$proxy_dir/cargo"; then
+              # rustup proxies are the rustup binary invoked as cargo/rustc.
+              ln -sfn "$rustup_bin" "$proxy_dir/cargo"
+              ln -sfn "$rustup_bin" "$proxy_dir/rustc"
+              ln -sfn "$rustup_bin" "$proxy_dir/rustup"
+            fi
+            export PATH="$proxy_dir:$PATH"
+            echo "$proxy_dir" >> "$GITHUB_PATH"
+            hash -r
+            echo "rustup proxy cargo -> $(command -v cargo)"
+            echo "rustup proxy rustc -> $(command -v rustc)"
+            if ! cargo +1.98.0 --version || ! rustc +1.98.0 --version; then
+              echo "::error::cargo/rustc +1.98.0 failed; Homebrew rust is shadowing the rustup proxy"
+              command -v cargo || true
+              command -v rustc || true
+              ls -la "$proxy_dir" || true
+              exit 1
+            fi
+          }
+
           brew_bottle() {
             local pkg="$1"
             echo "brew install --force-bottle $pkg"
@@ -165,11 +207,12 @@ jobs:
           fi
           export PATH="$HOME/.cargo/bin:$PATH"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          echo "rustup=$(command -v rustup) rustc=$(command -v rustc)"
+          echo "rustup=$(command -v rustup) rustc=$(command -v rustc) cargo=$(command -v cargo)"
           rustup show || true
           rustup toolchain install stable --profile minimal
           rustup component add --toolchain stable llvm-tools-preview rust-src
           rustup toolchain install 1.98.0 --profile minimal --component rust-src --component llvm-tools-preview
+          ensure_rustup_proxies
           LLVM_BIN=$(find_rust_llvm_bin || true)
           echo "Rust LLVM bin: ${LLVM_BIN:-missing}"
           if [ -z "${LLVM_BIN:-}" ] || [ ! -x "$LLVM_BIN/llvm-objcopy" ]; then
@@ -395,9 +438,11 @@ jobs:
           if [ -d /opt/homebrew/opt/llvm/bin ]; then echo "/opt/homebrew/opt/llvm/bin" >> "$GITHUB_PATH"; fi
           hash -r
           echo "post-install arch=$(uname -m) brew=$BREW_PREFIX"
-          for t in glslangValidator spirv-val llvm-objcopy ld.lld meson ninja cmake llvm-ar llvm-nm dtc mtools bison flex nasm ipsw; do
+          for t in glslangValidator spirv-val llvm-objcopy ld.lld meson ninja cmake llvm-ar llvm-nm dtc mtools bison flex nasm ipsw cargo rustc; do
             command -v "$t"
           done
+          cargo +1.98.0 --version
+          rustc +1.98.0 --version
           if ! command -v glslangValidator >/dev/null 2>&1 || ! command -v spirv-val >/dev/null 2>&1; then
             echo "::error::glslangValidator or spirv-val is still missing after the Vulkan SDK / Khronos prebuilt install"
             exit 1

@@ -67,7 +67,9 @@ fi
 _extra_bin="${LIUQIN_EXTRA_BIN:-}"
 _ci_venv=""
 [ -x "$HOME/.mac001-ci-venv/bin/python3" ] && _ci_venv="$HOME/.mac001-ci-venv/bin:"
-export PATH="${_ci_venv}${_extra_bin:+$_extra_bin:}$LIUQIN_MAC/tools:${RUST_LLVM:+$RUST_LLVM:}$HOME/.cargo/bin:/opt/homebrew/opt/bison/bin:/opt/homebrew/bin:/usr/local/opt/bison/bin:/usr/local/bin:${DEVELOPER_DIR:+$DEVELOPER_DIR/usr/bin:$DEVELOPER_DIR/Toolchains/XcodeDefault.xctoolchain/usr/bin:}/usr/bin:/bin:/usr/sbin:/sbin"
+# Homebrew rust is a real cargo/rustc and rejects `+1.98.0`. rustup proxies must come first.
+# Homebrew rustup is keg-only, so its proxies live in opt/rustup/bin rather than the brew prefix.
+export PATH="${_ci_venv}${_extra_bin:+$_extra_bin:}$LIUQIN_MAC/tools:${RUST_LLVM:+$RUST_LLVM:}$HOME/.cargo/bin:/opt/homebrew/opt/rustup/bin:/usr/local/opt/rustup/bin:/opt/homebrew/opt/bison/bin:/opt/homebrew/bin:/usr/local/opt/bison/bin:/usr/local/bin:${DEVELOPER_DIR:+$DEVELOPER_DIR/usr/bin:$DEVELOPER_DIR/Toolchains/XcodeDefault.xctoolchain/usr/bin:}/usr/bin:/bin:/usr/sbin:/sbin"
 unset _ci_venv
 export PATH="${PATH#:}"
 unset _extra_bin
