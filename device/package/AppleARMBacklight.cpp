@@ -45,7 +45,7 @@ extern "C" {volatile int32_t native_backlight_request[6];}
 extern "C" int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *) __attribute__((weak_import));
 // The frames the display shows (GopFramebuffer NativeLegacyDisplay.cpp): [7] copies, [9] flips, [10] latches.
 extern "C" volatile uint32_t native_legacy_swapstat[16] __attribute__((weak_import));
-extern "C" void sheng_touch_resume(void) __attribute__((weak_import));
+extern "C" void sheng_touch_display(bool lit) __attribute__((weak_import));
 
 namespace {
 // Xiaomi Pad 6 Pro (liuqin, SM8475): single Kinetic KTZ8866 at I2C 0x11 on i2c1@984000 (QUPv3 wrap0 SE1, GIC_SPI 602).
@@ -307,7 +307,6 @@ class ShengBacklight : public IOService {
                   counted ? "" : " (no frame count)");
             if (self->published) {
                 self->setLevel(self->level);
-                if (sheng_touch_resume) sheng_touch_resume();
             }
             return;
         }
@@ -375,14 +374,10 @@ class ShengBacklight : public IOService {
     }
 #endif
     void setLevel(uint32_t value) {
-        const bool wasDark = (level == 0 || target == 0);
+        const bool wasDark = target == 0;
         if (value > 0) {
             lastLitLevel = value;
             darkWatch = false;
-            if (published && wasDark && sheng_touch_resume) {
-                IOLog("liuqin backlight: dark->lit (%u), calling sheng_touch_resume\n", value);
-                sheng_touch_resume();
-            }
         } else if (published) {
             bool counted = false;
             darkFrames = shownFrames(counted);
@@ -396,6 +391,9 @@ class ShengBacklight : public IOService {
                                                               __atomic_load_n(&gSystemAsleep, __ATOMIC_ACQUIRE) != 0));
         kick(0); kick(1);
         armTick();
+        // Use the effective target, not the requested brightness: it can still be masked by
+        // system sleep or the cover. wakeFired and an ordinary brightness fade share this edge.
+        if (published && wasDark != (target == 0) && sheng_touch_display) sheng_touch_display(target != 0);
     }
     static void fadeStep(OSObject *owner, IOTimerEventSource *sender) {
         ShengBacklight *self = static_cast<ShengBacklight *>(owner);   // see impersonate()

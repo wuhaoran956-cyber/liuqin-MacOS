@@ -25,7 +25,7 @@ extern "C" {
 #include "NvtTouchCore.h"
 #include "TouchBoard.h"
 #include "TouchLid.h"
-#include "TouchWake.h"
+#include "TouchRecovery.h"
 #include "TouchTrace.h"
 #include "SmmuBypass.h"
 extern const uint8_t native_touch_firmware[] __attribute__((weak_import));
@@ -45,9 +45,9 @@ volatile uint32_t native_touch_stage_req, native_touch_stage_done, native_touch_
 // Touch watchdog evidence: [0] timed waits that expired without the touch IRQ (poll reads), [1] of those that parsed a valid frame,
 // [2] pen host-enable commands re-sent, [3] of those acknowledged, [4] ESD reset/fault packets seen.
 volatile uint32_t native_touch_wd[6];
-// [0] PM wake events handled, [1] scan found live, [2] scan found stopped, [3] firmware reloads succeeded, [4] last reload rc, [5] valid peeks
+// [0] wakes, [1] first input after recovery, [2] attempts, [3] verified reloads, [4] last rc, [5] last reason
 volatile uint32_t native_touch_wake_diag[6];
-static volatile uint32_t gTouchResumePending;
+static volatile uint32_t gTouchResumePending, gTouchPanelDark;
 volatile int native_touch_error;
 volatile int native_touch_last_x = -1, native_touch_last_y = -1;
 volatile uint32_t native_touch_diag[8]; // [0]=ver [1]=pid [2]=absX [3]=absY [4]=is16bit [5]=rawX [6]=rawY [7]=pkt0_3
@@ -852,9 +852,17 @@ static void touchRearmIrqPin(void)
 // the pen-enable command even if no touch edge arrives (the line may be left disabled/pending across the sleep).
 extern "C" void sheng_touch_resume(void)
 {
+    if (__atomic_load_n(&gTouchPanelDark, __ATOMIC_ACQUIRE)) return; // wait for the backlight edge
     __atomic_store_n(&gTouchResumePending, 1u, __ATOMIC_RELEASE);
     __atomic_fetch_add(&gTouchIrqEvents, 1, __ATOMIC_RELEASE);
     thread_wakeup((event_t)&gTouchIrqEvents);
+}
+
+// Called on the backlight work loop. All SPI work stays on the touch thread.
+extern "C" void sheng_touch_display(bool lit)
+{
+    __atomic_store_n(&gTouchPanelDark, lit ? 0u : 1u, __ATOMIC_RELEASE);
+    if (lit) sheng_touch_resume();
 }
 
 // Re-send the NT36532 host command that enables active-pen scanning (0x7b, model 1). The controller resets on sleep or an ESD fault
@@ -970,7 +978,7 @@ static void touchThread(void *, wait_result_t) {
         int dlResult = NVT_ERR_FW;
         for (unsigned fi = 0; fi < fwCount; ++fi) {
             mark(*s, 8);
-            struct nvt_fw fw;
+            struct nvt_fw &fw = activeFw;
             r = nvt_fw_parse(&fw, fwCandidates[fi], fwSizes[fi]);
             if (r) {dlResult = r; continue;}
             s->fwParts = fw.count; s->fwCasc = static_cast<unsigned>(fw.cascade_2nd_header);
@@ -983,29 +991,38 @@ static void touchThread(void *, wait_result_t) {
             r = nvt_get_fw_info(&s->chip, &info);
             chosenFw = fwNames[fi];
             dlResult = (r == NVT_ERR_BUS) ? r : 0;
-            if (!r) { activeFw = fw; haveActiveFw = true; break; }
-            if (fi + 1 == fwCount) break;
+            if (!r || fi + 1 == fwCount) {
+                // The final candidate can boot with default dimensions after a bad info block.
+                // Its parsed firmware is still the one we loaded and will need at wake.
+                haveActiveFw = true;
+                break;
+            }
         }
         if (dlResult) {fail(9, dlResult); rows(*s); break;}
-        s->vals[18] = info.fw_ver;
-        s->vals[19] = info.pid;
-        s->vals[20] = info.x_num;
-        s->vals[21] = info.y_num;
-        // Standard Novatek NT36xxx 6-byte coordinate packets use 12-bit packed X/Y when abs_max <= 4096
-        // (1800 x 2880 on liuqin: X = (p[1]<<4)|(p[3]>>4), Y = (p[2]<<4)|(p[3]&0xF)), and 16-bit big-endian
-        // only when firmware reports super-resolution coordinates (> 4096).
-        const bool is16Bit = (info.abs_x_max > 4096u || info.abs_y_max > 4096u);
-        const unsigned absXMax = is16Bit
-            ? (info.abs_x_max >= 100u ? (unsigned)info.abs_x_max : (unsigned)TB_PANEL_X_MAX)
-            : (info.abs_x_max >= 100u && info.abs_x_max <= 4096u ? (unsigned)info.abs_x_max : 1800u);
-        const unsigned absYMax = is16Bit
-            ? (info.abs_y_max >= 100u ? (unsigned)info.abs_y_max : (unsigned)TB_PANEL_Y_MAX)
-            : (info.abs_y_max >= 100u && info.abs_y_max <= 4096u ? (unsigned)info.abs_y_max : 2880u);
-        native_touch_diag[0] = info.fw_ver;
-        native_touch_diag[1] = info.pid;
-        native_touch_diag[2] = absXMax;
-        native_touch_diag[3] = absYMax;
-        native_touch_diag[4] = is16Bit ? 1u : 0u;
+        bool is16Bit;
+        unsigned absXMax, absYMax;
+        const auto applyFwInfo = [&] {
+            s->vals[18] = info.fw_ver;
+            s->vals[19] = info.pid;
+            s->vals[20] = info.x_num;
+            s->vals[21] = info.y_num;
+            // Standard Novatek NT36xxx 6-byte coordinate packets use 12-bit packed X/Y when abs_max <= 4096
+            // (1800 x 2880 on liuqin: X = (p[1]<<4)|(p[3]>>4), Y = (p[2]<<4)|(p[3]&0xF)), and 16-bit big-endian
+            // only when firmware reports super-resolution coordinates (> 4096).
+            is16Bit = (info.abs_x_max > 4096u || info.abs_y_max > 4096u);
+            absXMax = is16Bit
+                ? (info.abs_x_max >= 100u ? (unsigned)info.abs_x_max : (unsigned)TB_PANEL_X_MAX)
+                : (info.abs_x_max >= 100u && info.abs_x_max <= 4096u ? (unsigned)info.abs_x_max : 1800u);
+            absYMax = is16Bit
+                ? (info.abs_y_max >= 100u ? (unsigned)info.abs_y_max : (unsigned)TB_PANEL_Y_MAX)
+                : (info.abs_y_max >= 100u && info.abs_y_max <= 4096u ? (unsigned)info.abs_y_max : 2880u);
+            native_touch_diag[0] = info.fw_ver;
+            native_touch_diag[1] = info.pid;
+            native_touch_diag[2] = absXMax;
+            native_touch_diag[3] = absYMax;
+            native_touch_diag[4] = is16Bit ? 1u : 0u;
+        };
+        applyFwInfo();
         native_touch_stage_done = 4;
         rows(*s);
         // iPadOS 18 liuqin input (PongInputNative enablePen): vendor event host command 0x7b model 1 enables
@@ -1027,15 +1044,12 @@ static void touchThread(void *, wait_result_t) {
         armSpiEngineIrq(*s);
         IOLog("liuqin touch: ready fw=%s ver=0x%02x pid=0x%04x %ux%u abs=%ux%u bit16=%u irq=%u\n",
               chosenFw, info.fw_ver, info.pid, info.x_num, info.y_num, absXMax, absYMax, is16Bit ? 1u : 0u, irqArmed ? 1u : 0u);
-        uint32_t seen = gTouchIrqEvents;
+        uint32_t seen = __atomic_load_n(&gTouchIrqEvents, __ATOMIC_ACQUIRE);
         unsigned prevCount = 0;
-        uint64_t liftGuardTicks = 0, idleWaitTicks = 0, activeWaitTicks = 0, penReenableTicks = 0;
+        uint64_t liftGuardTicks = 0, penReenableTicks = 0;
         nanoseconds_to_absolutetime(50000000ull, &liftGuardTicks);   // 50 ms safety poll while fingers are down
-        nanoseconds_to_absolutetime(50000000ull, &idleWaitTicks);    // 50 ms maximum wait with no finger down (lost IRQ falls back to poll)
-        nanoseconds_to_absolutetime(8000000ull, &activeWaitTicks);   // 8 ms maximum wait while fingers are down
         nanoseconds_to_absolutetime(10000000000ull, &penReenableTicks);
         uint64_t penEnableAt = touchTicks();
-        bool lastLidClosed = false;
         // NT36532 hardware coordinate packet at event_buf: 65 touch bytes (10 fingers x 6 bytes + 5 trailer bytes)
         // followed by the 14-byte active-pen report (pen-support; liuqin mainline nt36xxx.c PEN_DATA_LEN).
         // nvt_read() strips the SPI address+dummy bytes, so slot i sits at pkt[6*i] and the pen report at pkt[65].
@@ -1046,47 +1060,91 @@ static void touchThread(void *, wait_result_t) {
         int penLastX = 0, penLastY = 0;
         (void)touchUs;
         (void)recordPaths;
+        touch_recovery recovery = {};
+        touch_recovery_reason reason = TouchNormal;
+        uint64_t retryAt = 0;
+        const auto dark = [] {
+            return __atomic_load_n(&gTouchPanelDark, __ATOMIC_ACQUIRE) ||
+                   (&native_keyboard_lid_closed && touch_lid_closed_word(__atomic_load_n(&native_keyboard_lid_closed, __ATOMIC_ACQUIRE)));
+        };
+        const auto schedule = [&](touch_recovery_reason why, unsigned ms) {
+            uint64_t delay = 0;
+            nanoseconds_to_absolutetime((uint64_t)ms * 1000000ull, &delay);
+            retryAt = touchTicks() + delay;
+            reason = why;
+        };
         for (;;) {
-            bool polled = false, forceRead = false;
-            if (__atomic_exchange_n(&gTouchResumePending, 0u, __ATOMIC_ACQ_REL) != 0) {
-                // PM/screen wake: always reload NT36532 firmware unconditionally (matching stock Android and OnePlus/liuqin
-                // wake behavior), because Tianma panels can stay in a wedged/silent scan state across display sleep where
-                // peeking fw_info or frame counters can still look alive while no touch interrupts are generated.
+            bool forceRead = false, fromIrq = false;
+            if (__atomic_exchange_n(&gTouchResumePending, 0u, __ATOMIC_ACQ_REL)) {
                 native_touch_wake_diag[0] = native_touch_wake_diag[0] + 1;
-                native_touch_wake_diag[2] = native_touch_wake_diag[2] + 1;
-                IOSleep(300);
-                if (prevCount > 0) {nvt_contact none = {}; publish(0, &none); prevCount = 0;}
+                recovery = {};
+                schedule(TouchDisplayWake, 300);  // coalesce PM and backlight notices while the panel settles
+            }
+            if (reason != TouchNormal && dark()) {
+                reason = TouchNormal;
+                retryAt = 0;  // no further retries until the next actual display/cover wake
+            }
+            if (reason != TouchNormal && touchTicks() >= retryAt) {
+                if (prevCount && !gScriptedDown) {nvt_contact none = {}; publish(0, &none);}
+                native_touch_contacts = prevCount = 0;
+                if (penActive) {publishPen(0, penLastX, penLastY, 0, 0, 0, 0, 0); penActive = false;}
                 const bool savedSpiSleep = gSpiWait.armed;
                 gSpiWait.armed = false;
-                int rc = NVT_ERR_FW;
-                for (unsigned tries = 0; tries < 12u && haveActiveFw; ++tries) {
-                    rc = nvt_identify(&s->chip);
-                    if (!rc) rc = nvt_download_firmware(&s->chip, &activeFw);
-                    if (!rc) break;
-                    IOSleep(200);
-                }
+                // A valid version alone cannot prove that a Tianma controller still scans.
+                // The protocol already retries the download internally. Never wait on its IRQ after failure.
+                int rc = haveActiveFw ? nvt_identify(&s->chip) : NVT_ERR_FW;
+                if (!rc) rc = nvt_download_firmware(&s->chip, &activeFw);
+                struct nvt_fw_info wi = {};
+                if (!rc) rc = nvt_get_fw_info(&s->chip, &wi);
+                if (!rc && info.pid && wi.pid != info.pid) rc = NVT_ERR_FW;
                 gSpiWait.armed = savedSpiSleep;
-                if (!rc) {struct nvt_fw_info wi = {}; rc = nvt_get_fw_info(&s->chip, &wi); if (!rc) info = wi;}
+                native_touch_wake_diag[2] = native_touch_wake_diag[2] + 1;
                 native_touch_wake_diag[4] = (uint32_t)rc;
-                if (!rc) native_touch_wake_diag[3] = native_touch_wake_diag[3] + 1;
-                IOLog("liuqin touch: wake identify+reload rc=%d\n", rc);
-                touchRearmIrqPin();
+                native_touch_wake_diag[5] = (uint32_t)reason;
+                if (rc) {
+                    const unsigned ms = touch_retry_ms(&recovery);
+                    IOLog("liuqin touch: recovery reason=%u rc=%d stage=%u retry_ms=%u\n",
+                          (unsigned)reason, rc, s->chip.dl_stage, ms);
+                    schedule(reason, ms);
+                    continue;
+                }
+                // A second sleep or wake may have arrived during the blocking SPI transfers.
+                if (dark() || __atomic_load_n(&gTouchResumePending, __ATOMIC_ACQUIRE)) {
+                    reason = TouchNormal;
+                    retryAt = 0;
+                    continue;
+                }
+                info = wi;
+                applyFwInfo();  // boot may have used fallback dimensions while fw_info was invalid
+                native_touch_wake_diag[3] = native_touch_wake_diag[3] + 1;
+                IOLog("liuqin touch: recovery reason=%u rc=0 pid=0x%04x irq=%u\n",
+                      (unsigned)reason, info.pid, native_touch_irq_stats[1]);
+                reason = TouchNormal;
+                retryAt = 0;
+                recovery.watchdog = recovery.empty = 0;
+                recovery.awaitingInput = true;
+                if (irqArmed) touchRearmIrqPin();
                 uint8_t ack = 0xff;
                 const int prc = touchSendPenEnable(s->chip, ack);
                 native_touch_wd[2] = native_touch_wd[2] + 1;
-                if (prc == 0) native_touch_wd[3] = native_touch_wd[3] + 1;
+                if (!prc) native_touch_wd[3] = native_touch_wd[3] + 1;
                 penEnableAt = touchTicks();
-                forceRead = true;
+                seen = __atomic_load_n(&gTouchIrqEvents, __ATOMIC_ACQUIRE);
+                forceRead = true;  // drain the latched coordinate packet even if the edge was lost
             }
-            if (irqArmed && !forceRead) {
-                // Pure interrupt-driven wait, as Android's touchscreen driver does: the thread sleeps until the TLMM/GIC edge
-                // interrupt wakes it. The 50 ms deadline exists only while fingers are down as a lift safety guard; idle does
-                // not poll at all (no periodic wakeups, which also protects the PSCI idle residence time).
-                if (prevCount > 0) assert_wait_deadline((event_t)&gTouchIrqEvents, THREAD_UNINT, mach_absolute_time() + liftGuardTicks);
+            if (!forceRead && (irqArmed || retryAt)) {
+                // Only a pending recovery or a finger awaiting lift has a deadline. Idle is IRQ-only.
+                const uint64_t deadline = retryAt ? retryAt : (prevCount ? mach_absolute_time() + liftGuardTicks : 0);
+                if (deadline) assert_wait_deadline((event_t)&gTouchIrqEvents, THREAD_UNINT, deadline);
                 else assert_wait((event_t)&gTouchIrqEvents, THREAD_UNINT);
-                if (gTouchIrqEvents != seen) clear_wait(current_thread(), THREAD_AWAKENED);
+                if (__atomic_load_n(&gTouchIrqEvents, __ATOMIC_ACQUIRE) != seen ||
+                    __atomic_load_n(&gTouchResumePending, __ATOMIC_ACQUIRE)) clear_wait(current_thread(), THREAD_AWAKENED);
                 else thread_block(THREAD_CONTINUE_NULL);
-                seen = gTouchIrqEvents;
+                const uint32_t current = __atomic_load_n(&gTouchIrqEvents, __ATOMIC_ACQUIRE);
+                fromIrq = current != seen;
+                seen = current;
+                // Handle a wake before touching the old event buffer, not one iteration later.
+                if (retryAt || __atomic_load_n(&gTouchResumePending, __ATOMIC_ACQUIRE)) continue;
             }
             native_touch_cost[0] = native_touch_cost[0] + 1;
             native_touch_loop_step = 1;
@@ -1098,6 +1156,12 @@ static void touchThread(void *, wait_result_t) {
             native_touch_loop_step = 4;
             const uint64_t readAt = touchTicks();
             if (nvt_read(&s->chip, s->chip.map->event_buf, pkt, sizeof pkt)) {
+                if (recovery.awaitingInput && !dark()) {
+                    native_touch_wake_diag[4] = (uint32_t)NVT_ERR_BUS;
+                    native_touch_wake_diag[5] = TouchReadFailed;
+                    schedule(TouchReadFailed, touch_retry_ms(&recovery));
+                    continue;
+                }
                 fail(11, NVT_ERR_BUS);
                 IOSleep(10);
                 continue;
@@ -1108,11 +1172,6 @@ static void touchThread(void *, wait_result_t) {
             ++s->reads;
             for (unsigned q = 0; q < 24; ++q) s->head[q] = pkt[q];
             if ((++rowTick & 255) == 0) rows(*s);
-            // ESD recovery pattern: first 6 bytes all 0x77 means controller reset/fault packet.
-            bool esd = true;
-            for (unsigned q = 0; q < 6; ++q) if (pkt[q] != 0x77) {esd = false; break;}
-            if (esd) {++s->bad; native_touch_wd[4] = native_touch_wd[4] + 1; continue;}
-            if (polled) native_touch_wd[1] = native_touch_wd[1] + 1;
             const uint64_t processAt = touchTicks();
             struct nvt_contact out[NVT_SLOTS];
             unsigned n = 0;
@@ -1159,6 +1218,15 @@ static void touchThread(void *, wait_result_t) {
             // same landscape swap/flip before the HID source normalises them. Parse it first so a pen in range
             // suppresses and releases finger/palm contacts for the whole stroke (iPadOS liuqin palm rejection).
             const uint8_t penFormat = pkt[kTouchPacketLen];
+            const bool first = recovery.awaitingInput;
+            const auto fault = touch_frame_fault(&recovery, pkt, n || penFormat == 0x01u, fromIrq);
+            if (fault != TouchNormal || recovery.watchdog) {
+                ++s->bad;
+                if (fault == TouchReset) native_touch_wd[4] = native_touch_wd[4] + 1;
+                if (fault != TouchNormal && !dark()) schedule(fault, touch_retry_ms(&recovery));
+                if (!irqArmed) IOSleep(8);
+                continue;
+            }
             bool penInRange = false, penReport = false;
             uint32_t penState = 0, penPressure = 0, penDistance = 0, penBattery = 0;
             int penTiltX = 0, penTiltY = 0;
@@ -1185,6 +1253,11 @@ static void touchThread(void *, wait_result_t) {
             } else if (penFormat == 0xFFu && penActive) {
                 penReport = true; penActive = false;
             }
+            if (first && !recovery.awaitingInput && !dark()) {
+                native_touch_wake_diag[1] = native_touch_wake_diag[1] + 1;
+                IOLog("liuqin touch: first input fingers=%u pen=%u from_irq=%u irq=%u\n",
+                      n, penInRange ? 1u : 0u, fromIrq ? 1u : 0u, native_touch_irq_stats[1]);
+            }
             native_touch_valid = native_touch_valid + 1;
             native_touch_frames = native_touch_frames + 1;
             native_touch_loop_step = 7;
@@ -1202,21 +1275,15 @@ static void touchThread(void *, wait_result_t) {
                            penFormat == 0x01u ? penDistance : 0u, penFormat == 0x01u ? penBattery : 0u);
             }
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
-            // Controller reset across sleep/ESD drops the active-pen enable: refresh it after lid open and periodically while idle.
-            {
-                const bool lidClosed = &native_keyboard_lid_closed && touch_lid_closed_word(__atomic_load_n(&native_keyboard_lid_closed, __ATOMIC_ACQUIRE));
-                const bool lidOpened = lastLidClosed && !lidClosed;
-                lastLidClosed = lidClosed;
-                const uint64_t nowTicks = touchTicks();
-                if (lidOpened) touchRearmIrqPin();
-                if ((lidOpened || (!penInRange && !penActive && n == 0 && nowTicks - penEnableAt >= penReenableTicks)) && n == 0 && !gScriptedDown) {
-                    uint8_t ack = 0xff;
-                    const int rc = touchSendPenEnable(s->chip, ack);
-                    penEnableAt = nowTicks;
-                    native_touch_wd[2] = native_touch_wd[2] + 1;
-                    if (rc == 0) native_touch_wd[3] = native_touch_wd[3] + 1;
-                    IOLog("liuqin touch: pen re-enable rc=%d ack=%u\n", rc, ack);
-                }
+            // Re-enabling the pen on wake is handled by recovery, even without a touch IRQ.
+            const uint64_t nowTicks = touchTicks();
+            if (!penInRange && !penActive && !n && !gScriptedDown && !dark() && nowTicks - penEnableAt >= penReenableTicks) {
+                uint8_t ack = 0xff;
+                const int rc = touchSendPenEnable(s->chip, ack);
+                penEnableAt = nowTicks;
+                native_touch_wd[2] = native_touch_wd[2] + 1;
+                if (rc == 0) native_touch_wd[3] = native_touch_wd[3] + 1;
+                IOLog("liuqin touch: pen re-enable rc=%d ack=%u\n", rc, ack);
             }
 #endif
             touchCostAdd(8, processAt);

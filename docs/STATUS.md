@@ -1,6 +1,6 @@
 # liuqin macOS 27.3（mac001）状态
 
-更新时间：2026-12-27
+更新时间：2026-12-31
 
 ## 目标与约束
 
@@ -42,6 +42,14 @@ Metal 驱动已回退到 **desk116** 状态（图标条纹仍未解决）：
 8. 睡眠后 Wi‑Fi 不发包（旧报告，未确认）。
 9. 8 GiB 可用上限约 5.75 GiB（5886 MiB），不可安全扩充。
 10. 12 GiB 未适配/未验证。
+11. 天马屏息屏再亮后无触摸：候选修复，未实机验证。
+
+### 天马屏 NT36532 唤醒回归（mac001）
+
+- `nvt_fw_parse` 只保存指针。天马固件原处于启动后可释放的 `__BOOTDATA`，现与 CSOT 一样放在 `__DATA,__firmware`。固件内容不变；需要完整重建并检查内核集合的 `__DATA` 空间。不能只替换启动参数或沿用旧的内核对象。
+- 背光有效目标由暗转亮后，给面板 300 ms 稳定时间。下载、校验或首次读帧失败时，触控线程按 250 ms 到 16 s 退避重试，不依赖坏掉的控制器再次触发中断。正常空闲不增加轮询。检测复位、连续看门狗包与唤醒后的空帧流。
+- 主机测试：在仓库根目录运行 `cc -std=c11 -Wall -Wextra -Werror device/package/tests/touch_recovery_host.c -o /tmp/touch_recovery_host && /tmp/touch_recovery_host`。
+- 实机只临时启动匹配的普通 `mac001` 镜像。分别测电源键、自动息屏、合盖开盖和快速重复唤醒，检查单指、双指及笔。对照 `liuqin touch: recovery` 和 `liuqin touch: first input`；启动日志 `[touchwake]` 中 `reason` 为 1 亮屏、2 复位、3 看门狗、4 空帧、5 读帧失败。`reload_ok` 仅表示固件信息校验通过，不表示已收到触摸；比较点按前后的 `irq`、`input`、`hid` 增量。
 
 ## 关键产物与路径
 

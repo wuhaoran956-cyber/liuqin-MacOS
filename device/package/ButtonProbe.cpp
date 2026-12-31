@@ -262,6 +262,9 @@ void buttonsThread(void *, wait_result_t) {
                     __atomic_store_n(&gWakeUserActive, 1, __ATOMIC_RELEASE);
                     native_buttons_stats[2] = native_buttons_stats[2] + 1;
                 }
+                // A brief cover cycle can leave the display lit but the controller stalled.
+                // When the backlight is still dark its own subsequent rise will do this instead.
+                if (lidState == 0 && sheng_touch_resume) sheng_touch_resume();
             }
         }
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
@@ -281,8 +284,8 @@ void buttonsThread(void *, wait_result_t) {
         const uint64_t nowAbs = mach_absolute_time();
         if (!swallow) {
             if ((mask & kReportPower) && !(last & kReportPower)) {
+                // A raw press may be putting the display to sleep. The backlight signals an actual wake.
                 powerHoldUntil = nowAbs + powerHoldDelta;
-                if (sheng_touch_resume) sheng_touch_resume();
             } else if (!(mask & kReportPower) && (last & kReportPower) && powerHoldUntil && nowAbs < powerHoldUntil) {
                 mask |= kReportPower;
             } else if (!(mask & kReportPower) || nowAbs >= powerHoldUntil) {

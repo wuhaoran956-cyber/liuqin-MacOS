@@ -103,6 +103,8 @@ extern volatile uint32_t native_touch_frames __attribute__((weak_import));
 extern volatile uint32_t native_touch_diag[8] __attribute__((weak_import));
 extern volatile uint32_t native_touch_wd[6] __attribute__((weak_import));
 extern volatile uint32_t native_touch_wake_diag[6] __attribute__((weak_import));
+extern volatile uint32_t native_touch_irq_stats[4] __attribute__((weak_import));
+extern volatile uint32_t native_touch_hid_reports __attribute__((weak_import));
 extern volatile uint32_t native_pen_seq __attribute__((weak_import));
 extern volatile uint32_t native_pen_frames __attribute__((weak_import));
 extern volatile uint32_t native_pen_hid_reports __attribute__((weak_import));
@@ -778,8 +780,10 @@ static size_t compose_slot(char *out, size_t cap, uint32_t slot, unsigned now, c
             at = put_line(out, at, cap, row);
             if (&native_touch_wake_diag) {
                 const volatile uint32_t *wd = native_touch_wake_diag;
-                snprintf(row, sizeof row, "[touchwake] events=%u live=%u dead=%u reload_ok=%u reload_rc=%u peeks=%u",
-                         wd[0], wd[1], wd[2], wd[3], wd[4], wd[5]);
+                snprintf(row, sizeof row, "[touchwake] events=%u input=%u attempts=%u reload_ok=%u reload_rc=%d reason=%u irq=%u hid=%u",
+                         wd[0], wd[1], wd[2], wd[3], (int32_t)wd[4], wd[5],
+                         &native_touch_irq_stats ? native_touch_irq_stats[1] : 0u,
+                         &native_touch_hid_reports ? native_touch_hid_reports : 0u);
                 at = put_line(out, at, cap, row);
             }
         }
