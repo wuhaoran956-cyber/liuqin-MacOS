@@ -190,6 +190,11 @@ panic_screen = false
 # when the page passes code-signing validation; avoids one full-screen GPU RGhA->BGRA pass per frame.
 text_fixups = [
   "dyld_shared_cache_arm64e.03,5de1134,08060037,1f2003d5",
+  # loginwindow waits 10 s for WindowServer to report display sleep, then never tries again.
+  # These two branches keep it trying twice a second until the sleep notice arrives, so the
+  # screen locks after sleep (26C5035r loginwindow arm64e).
+  "loginwindow,7e53c,65050054,1f2003d5",
+  "loginwindow,7e5f0,44b1ff54,8afdff17",
 ]
 kernel_args = [
   "-no_slto_panic",
@@ -291,6 +296,7 @@ unique_chip_id = "required"
 [adt.product.string]
 model = "K114cAP"
 artwork-display-gamut = "sRGB"
+product-soc-name = "Snapdragon 8+ Gen 1"
 
 [adt.product.u32]
 thin-bezel = 1
