@@ -65,7 +65,10 @@ fi
 # Optional host-specific extra tool directory (e.g. legacy non-Homebrew tools).
 # Never set this to an iPadOS source tree; use it only for standalone host binaries.
 _extra_bin="${LIUQIN_EXTRA_BIN:-}"
-export PATH="${_extra_bin:+$_extra_bin:}$LIUQIN_MAC/tools:${RUST_LLVM:+$RUST_LLVM:}$HOME/.cargo/bin:/opt/homebrew/opt/bison/bin:/opt/homebrew/bin:/usr/local/opt/bison/bin:/usr/local/bin:${DEVELOPER_DIR:+$DEVELOPER_DIR/usr/bin:$DEVELOPER_DIR/Toolchains/XcodeDefault.xctoolchain/usr/bin:}/usr/bin:/bin:/usr/sbin:/sbin"
+_ci_venv=""
+[ -x "$HOME/.mac001-ci-venv/bin/python3" ] && _ci_venv="$HOME/.mac001-ci-venv/bin:"
+export PATH="${_ci_venv}${_extra_bin:+$_extra_bin:}$LIUQIN_MAC/tools:${RUST_LLVM:+$RUST_LLVM:}$HOME/.cargo/bin:/opt/homebrew/opt/bison/bin:/opt/homebrew/bin:/usr/local/opt/bison/bin:/usr/local/bin:${DEVELOPER_DIR:+$DEVELOPER_DIR/usr/bin:$DEVELOPER_DIR/Toolchains/XcodeDefault.xctoolchain/usr/bin:}/usr/bin:/bin:/usr/sbin:/sbin"
+unset _ci_venv
 export PATH="${PATH#:}"
 unset _extra_bin
 

@@ -480,6 +480,12 @@ jobs:
           echo "SDKROOT=$SDKROOT"
           printf 'int main(void){return 0;}\n' > /tmp/sdkroot-link.c
           cc -o /tmp/sdkroot-link /tmp/sdkroot-link.c
+          # env.sh rebuilds PATH; keep the CI venv first so Mesa's python3 has mako/yaml/packaging.
+          if [ -x "$HOME/.mac001-ci-venv/bin/python3" ]; then
+            export PATH="$HOME/.mac001-ci-venv/bin:$PATH"
+          fi
+          command -v python3
+          python3 -c 'import mako, yaml, packaging; print("mesa python modules ok")'
           python3 scripts/build-turnip-metal.py "$PWD/migration/build/turnip-metal" --jobs "$(sysctl -n hw.ncpu)"
           test -f migration/build/turnip-metal/TurnipMetal.bundle/Contents/MacOS/TurnipMetal
           test -f migration/build/turnip-metal/TurnipMetal.bundle/Contents/Resources/libAdrenoCompiler.dylib

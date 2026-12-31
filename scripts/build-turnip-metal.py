@@ -168,6 +168,10 @@ def main():
     # current Xcode then links without a sysroot and ld reports "library 'System' not found".
     os.environ['SDKROOT'] = sdk
     print(f'SDKROOT={sdk}')
+    # Mesa looks up python3 on PATH. The CI venv holds mako, PyYAML and packaging.
+    venv_bin = Path.home() / '.mac001-ci-venv/bin'
+    if (venv_bin / 'python3').is_file():
+        os.environ['PATH'] = str(venv_bin) + os.pathsep + os.environ.get('PATH', '')
     backend = runpy.run_path(str(METAL / 'build/backend.py'))
     backend['prepare'](store, work / 'mesa')
     backend['build'](work / 'mesa', work, sdk=sdk, target=TARGET, jobs=str(jobs))
