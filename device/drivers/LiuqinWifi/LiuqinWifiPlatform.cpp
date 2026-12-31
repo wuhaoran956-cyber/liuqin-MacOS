@@ -26,6 +26,7 @@ kern_return_t clear_wait(thread_t, wait_result_t);
 int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *);
 void pong11_lx_irq_raise_all(void);
 void sheng_wifi_net_start(const uint8_t mac[6]);
+void sheng_ethernet_radio_address(uint8_t out[6]);
 void native_wifi_net_static_init(void) __asm__("__GLOBAL__sub_I_WifiNet.cpp");
 int nw_wifi_firmware_error(void);
 int native_ufs_part_find(const char *name, uint32_t *lun, uint64_t *first, uint64_t *blocks) __attribute__((weak_import));
@@ -666,8 +667,8 @@ void publishMacDT(const uint8_t m[6]) {
 }
 void worker(void *,wait_result_t) {
  thread_set_thread_name(current_thread(), "liuqin-wifi");
- // Publish MAC into /chosen before wifid/MobileGestalt starts (matches UniXNU-sheng WifiProbe.cpp).
- {static const uint8_t kEarlyMac[6]={0x00,0x03,0x7f,0x12,0xbe,0x80};publishMacDT(kEarlyMac);}
+ // Publish this tablet's address before wifid/MobileGestalt starts. The radio uses the same address as en0.
+ {uint8_t m[6]; sheng_ethernet_radio_address(m); publishMacDT(m);}
  native_wifi_stats[0] = 1;
  // UFS owns another SID on the same APPSSMMU: serialize initial bank lease.
  unsigned n=0;for(;n<180&&!pong_ufs_ready();n++)IOSleep(500);
