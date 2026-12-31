@@ -456,21 +456,33 @@ sdk = run(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'], text=True).strip()
 run(['xcrun', 'clang', '-target', TRIPLE, '-isysroot', sdk, '-c', asm, '-o', OUT / 'original-bindings.o'])
 run(['xcrun', 'clang', '-target', TRIPLE, '-isysroot', sdk, '-c', OUT / 'original-addresses.S', '-o', OUT / 'original-addresses.o'])
 def llvm_objcopy():
+    """Find llvm-objcopy from PATH, RUST_LLVM, or rustup llvm-tools. Homebrew is a last lookup only."""
     found = shutil.which('llvm-objcopy')
     if found:
         return Path(found)
-    for candidate in (Path('/opt/homebrew/opt/llvm/bin/llvm-objcopy'),
-                      Path('/usr/local/opt/llvm/bin/llvm-objcopy')):
+    candidates = []
+    rust_llvm = os.environ.get('RUST_LLVM')
+    if rust_llvm:
+        candidates.append(Path(rust_llvm) / 'llvm-objcopy')
+    for rustc in (['rustc'], ['rustup', 'run', '1.98.0', 'rustc'], ['rustup', 'run', 'stable', 'rustc']):
+        try:
+            sysroot = subprocess.check_output([*rustc, '--print', 'sysroot'], text=True, stderr=subprocess.DEVNULL).strip()
+            host = ''
+            for line in subprocess.check_output([*rustc, '-vV'], text=True, stderr=subprocess.DEVNULL).splitlines():
+                if line.startswith('host:'):
+                    host = line.split(':', 1)[1].strip()
+                    break
+            if sysroot and host:
+                candidates.append(Path(sysroot) / 'lib/rustlib' / host / 'bin/llvm-objcopy')
+        except (subprocess.CalledProcessError, FileNotFoundError, OSError):
+            pass
+    candidates.extend(sorted(Path.home().glob('.rustup/toolchains/*/lib/rustlib/*/bin/llvm-objcopy')))
+    candidates.extend((Path('/opt/homebrew/opt/llvm/bin/llvm-objcopy'),
+                       Path('/usr/local/opt/llvm/bin/llvm-objcopy')))
+    for candidate in candidates:
         if candidate.is_file():
             return candidate
-    try:
-        prefix = run(['brew', '--prefix', 'llvm'], text=True).strip()
-        candidate = Path(prefix) / 'bin/llvm-objcopy'
-        if candidate.is_file():
-            return candidate
-    except (subprocess.CalledProcessError, FileNotFoundError):
-        pass
-    sys.exit('llvm-objcopy not found (PATH, Homebrew llvm, or rust llvm-tools)')
+    sys.exit('llvm-objcopy not found (PATH, RUST_LLVM, rustup llvm-tools, or an existing Homebrew llvm)')
 
 late = OUT / 'NativeLegacyDisplay.late.o'
 run([llvm_objcopy(), '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_NativeLegacyDisplay.cpp', obj, late])
@@ -636,12 +648,12 @@ compile_cpp(keystore_source, OUT / 'KeyStoreProbe.o')
 print(run(['python3', ROOT / 'scripts/build-arm-driver.py', 'NativeKeyStoreEvents'], text=True), end='')
 keyevents = ROOT / 'build/apple-key-store-state'
 keyevents_late = keyevents / 'NativeKeyStoreEvents.late.o'
-run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_NativeKeyStoreEvents.cpp',
+run([llvm_objcopy(), '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_NativeKeyStoreEvents.cpp',
      keyevents / 'NativeKeyStoreEvents.o', keyevents_late])
 print(run(['python3', ROOT / 'scripts/build-arm-driver.py', 'NativeGOPPresenter'], text=True), end='')
 gop = ROOT / 'build/native-gop-presenter'
 gop_late = gop / 'NativeGOPPresenter.late.o'
-run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_NativeGOPPresenter.cpp',
+run([llvm_objcopy(), '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_NativeGOPPresenter.cpp',
      gop / 'NativeGOPPresenter.o', gop_late])
 
 # Stage 4A input, backlight and CPUFreq drivers for Xiaomi Pad 6 Pro (liuqin, SM8475).
@@ -747,7 +759,7 @@ _projected = {va for va, (name, _) in _kb_reloc.items() if name == _reserved}
 _expected = {next(a for n, a, _ in _kb_symbols if n == name) + 16 + 16 * 8 for name in _kb_vtables}
 require(_projected == _expected, 'KeyboardCover exact class/metaclass inherited Dispatch projections')
 require(all((_kb_reloc[a][1] >> 32) & 0xffff == hid_slots[16][1] for a in _projected), 'KeyboardCover Dispatch diversity')
-subprocess.run([str(llvm / 'llvm-objcopy'), '--redefine-sym', _reserved + '=' + _dispatch, str(kbd_obj)], check=True)
+subprocess.run([str(llvm_objcopy()), '--redefine-sym', _reserved + '=' + _dispatch, str(kbd_obj)], check=True)
 _kb_raw = kbd_obj.read_bytes()
 _kb_found = object_symbols(_kb_raw)
 _kb_main_vt = '__ZTV18ShengKeyboardCover'
@@ -782,10 +794,10 @@ for name, va in sorted(hid_bindings.items()):
 for stem in ('hid-bindings', 'hid-addresses'):
     run(['xcrun', 'clang', '-target', TRIPLE, '-isysroot', sdk, '-c', OUT / (stem + '.S'), '-o', OUT / (stem + '.o')])
 hid_late = OUT / 'NativeHidInput.late.o'
-run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_NativeHidInput.cpp',
+run([llvm_objcopy(), '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_NativeHidInput.cpp',
      SRC / 'NativeHidInput.o', hid_late])
 kbd_late = SRC / 'KeyboardCover.late.o'
-run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_KeyboardCover.cpp',
+run([llvm_objcopy(), '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_KeyboardCover.cpp',
      kbd_obj, kbd_late])
 hid_probe = ROOT / 'kits/sheng/HidInputProbe.cpp'
 compile_cpp(hid_probe, OUT / 'HidInputProbe.o')
@@ -812,7 +824,7 @@ if (BLUETOOTH / 'include/qbt.h').is_file():
     print('Bluetooth (liuqin QCA6490): BluetoothProbe + QcaBluetooth (QCA_WCN6855)')
 for stem in ('AppleARMBacklight', 'ShengBattery', 'ShengAudioService', 'ThermalLevel', 'LiqinTelemetry'):
     compile_cpp(KITS / (stem + '.cpp'), board_dir / (stem + '.o'))
-    run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', f'--globalize-symbol=__GLOBAL__sub_I_{stem}.cpp',
+    run([llvm_objcopy(), '--remove-section=__DATA,__mod_init_func', f'--globalize-symbol=__GLOBAL__sub_I_{stem}.cpp',
          board_dir / (stem + '.o'), board_dir / (stem + '.late.o')])
     board_objects.append(board_dir / (stem + '.late.o'))
 for stem in ('GeniI2c', 'Wn8030', 'QcomMdt', 'FatVolume', 'QcomSmem', 'QcomSmp2p', 'QcomGlink', 'QcomQmp', 'QcomRpmh',
@@ -978,7 +990,7 @@ for name, va in sorted(usb_bindings.items()):
 for stem in ('usb-bindings', 'usb-addresses'):
     run(['xcrun', 'clang', '-target', TRIPLE, '-isysroot', sdk, '-c', USB_OUT / (stem + '.S'), '-o', USB_OUT / (stem + '.o')])
 usb_late = USB_OUT / 'QcomDwc3.late.o'
-run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_QcomDwc3.cpp',
+run([llvm_objcopy(), '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_QcomDwc3.cpp',
      USB_OUT / 'QcomDwc3.o', usb_late])
 input_objects += [usb_late, USB_OUT / 'usb-bindings.o', USB_OUT / 'usb-addresses.o', USB_OUT / 'UsbProbe.o']
 
@@ -1031,7 +1043,7 @@ if aes_abi_path.is_file() and aes_src.is_file():
     for stem in ('aes-bindings', 'aes-addresses'):
         run(['xcrun', 'clang', '-target', TRIPLE, '-isysroot', sdk, '-c', AES_OUT / (stem + '.S'), '-o', AES_OUT / (stem + '.o')])
     aes_late = AES_OUT / 'NativeAES.late.o'
-    run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_NativeAES.cpp',
+    run([llvm_objcopy(), '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_NativeAES.cpp',
          AES_OUT / 'NativeAES.o', aes_late])
     compile_cpp(KITS / 'SoftwareAesProbe.cpp', AES_OUT / 'SoftwareAesProbe.o', ())
     input_objects += [aes_late, AES_OUT / 'aes-bindings.o', AES_OUT / 'aes-addresses.o', AES_OUT / 'SoftwareAesProbe.o']
@@ -1051,7 +1063,7 @@ if MACOS and (DEVICE.parent / 'migration/build/mac001-wcn/libWcn6855.a').is_file
     compile_cpp(KITS / 'WifiCompat.cpp', board_dir / 'WifiCompat.o', flags)
     input_objects.append(board_dir / 'WifiCompat.o')
     compile_cpp(KITS / 'WifiNet.cpp', board_dir / 'WifiNet.o', flags + ('-Wno-error',))
-    run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_WifiNet.cpp',
+    run([llvm_objcopy(), '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_WifiNet.cpp',
          board_dir / 'WifiNet.o', board_dir / 'WifiNet.late.o'])
     input_objects.append(board_dir / 'WifiNet.late.o')
     compile_c(wireless / 'LiuqinWifiFirmware.c', board_dir / 'LiuqinWifiFirmware.o', 'bsd/DEVELOPMENT/kern_exec.o.json')
@@ -1074,7 +1086,7 @@ if not MACOS and wifi_linked.is_file() and (wifi_shared / 'include/nw_abi.h').is
     wifi_flags = ('-Os', '-I', str(wifi_build), '-I', str(wifi_shared / 'include'), '-I', str(ROOT / 'kits/ArmSmmu4K'), '-I', str(KITS))
     compile_cpp(DEVICE / 'drivers/LiuqinWifi/LiuqinWifiPlatform.cpp', board_dir / 'LiuqinWifiPlatform.o', wifi_flags)
     compile_cpp(KITS / 'WifiNet.cpp', board_dir / 'WifiNet.o', wifi_flags)
-    run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_WifiNet.cpp',
+    run([llvm_objcopy(), '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_WifiNet.cpp',
          board_dir / 'WifiNet.o', board_dir / 'WifiNet.late.o'])
     input_objects += [board_dir / 'LiuqinWifiPlatform.o', board_dir / 'WifiNet.late.o', wifi_linked]
     print('Wi-Fi (liuqin QCA6490): LiuqinWifiPlatform + WifiNet + LiuqinAth11k-linked.o')
