@@ -164,6 +164,10 @@ def main():
     work.mkdir(parents=True, exist_ok=True)
     store, llvm = fetch(work)
     sdk = output_of('xcrun', '--sdk', 'macosx', '--show-sdk-path')
+    # env.sh unsets SDKROOT so a stale iPhoneOS SDK cannot leak in. Apple clang on
+    # current Xcode then links without a sysroot and ld reports "library 'System' not found".
+    os.environ['SDKROOT'] = sdk
+    print(f'SDKROOT={sdk}')
     backend = runpy.run_path(str(METAL / 'build/backend.py'))
     backend['prepare'](store, work / 'mesa')
     backend['build'](work / 'mesa', work, sdk=sdk, target=TARGET, jobs=str(jobs))

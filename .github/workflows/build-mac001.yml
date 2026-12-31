@@ -475,6 +475,11 @@ jobs:
         run: |
           source ./env.sh
           df -h /
+          # env.sh unsets SDKROOT; restore the macOS SDK so the host meson link can find libSystem.
+          export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
+          echo "SDKROOT=$SDKROOT"
+          printf 'int main(void){return 0;}\n' > /tmp/sdkroot-link.c
+          cc -o /tmp/sdkroot-link /tmp/sdkroot-link.c
           python3 scripts/build-turnip-metal.py "$PWD/migration/build/turnip-metal" --jobs "$(sysctl -n hw.ncpu)"
           test -f migration/build/turnip-metal/TurnipMetal.bundle/Contents/MacOS/TurnipMetal
           test -f migration/build/turnip-metal/TurnipMetal.bundle/Contents/Resources/libAdrenoCompiler.dylib
