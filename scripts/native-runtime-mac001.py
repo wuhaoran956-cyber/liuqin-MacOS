@@ -42,6 +42,27 @@ with tempfile.TemporaryDirectory(dir=out) as tmp:
     files = [item for item in original if not item[0].startswith(legacy) and item[0] not in names]
     candidate = work / 'desktop-addon.bin'
     addon['write'](candidate, files + replacement)
+    # Optional TurnipMetal.bundle: keep NativeAdrenoMetal (m2v) as the fallback plugin.
+    turnip = os.environ.get('LIUQIN_TURNIP_METAL', '').strip()
+    if turnip:
+        bundle = Path(turnip)
+        executable = bundle / 'Contents/MacOS/TurnipMetal'
+        compiler = bundle / 'Contents/Resources/libAdrenoCompiler.dylib'
+        info = bundle / 'Contents/Info.plist'
+        if not (bundle.is_dir() and executable.is_file() and compiler.is_file() and info.is_file()):
+            raise ValueError('LIUQIN_TURNIP_METAL is not a valid TurnipMetal.bundle: ' + turnip)
+        combined = work / 'combined-turnip.bin'
+        script('addon-add-dir.py', candidate, combined, 'GPUBundles/TurnipMetal.bundle', bundle)
+        packed = {name for name, _, _ in addon['read'](combined)}
+        required = {
+            'GPUBundles/TurnipMetal.bundle/Contents/MacOS/TurnipMetal',
+            'GPUBundles/TurnipMetal.bundle/Contents/Resources/libAdrenoCompiler.dylib',
+            'GPUBundles/TurnipMetal.bundle/Contents/Info.plist',
+            prefix + 'Contents/MacOS/NativeAdrenoMetal',
+        }
+        if not required.issubset(packed):
+            raise ValueError('TurnipMetal packaging missed ' + ', '.join(sorted(required.difference(packed))))
+        combined.replace(candidate)
     if with_bt:
         bt = work / 'bluetooth'
         os_work = work / 'os'
@@ -99,6 +120,42 @@ with tempfile.TemporaryDirectory(dir=out) as tmp:
     combined = work / 'combined-audio.bin'
     script('addon-add-dir.py', candidate, combined,
            'Library/Audio/Plug-Ins/HAL/ShengAudio.driver', bundle)
+    combined.replace(candidate)
+    # Finder reopens its old windows after a restart unless this preference is set once.
+    finder = work / 'finder'
+    finder.mkdir()
+    finder_job = {
+        'Label': 'org.unixnu.finder-windows',
+        'ProgramArguments': ['/bin/sh', '-c',
+            '/usr/bin/defaults read "/Library/Preferences/com.apple.finder ApplePersistenceIgnoreState" >/dev/null 2>&1 || '
+            '/usr/bin/defaults write "/Library/Preferences/com.apple.finder ApplePersistenceIgnoreState" -bool true'],
+        'RunAtLoad': True,
+        'UserName': 'root',
+    }
+    (finder / 'org.unixnu.finder-windows.plist').write_bytes(plistlib.dumps(finder_job))
+    combined = work / 'combined-finder.bin'
+    script('addon-add-dir.py', candidate, combined, 'Library/LaunchDaemons', finder)
+    combined.replace(candidate)
+    # On-screen keyboard: the login agent and the touch keyboard input method.
+    osk = work / 'osk'
+    osk_bin = osk / 'bin'
+    osk_lib = osk / 'Library'
+    osk_bin.mkdir(parents=True)
+    osk_lib.mkdir()
+    sys.path.insert(0, str(root / 'scripts'))
+    import liuqin_osk
+    liuqin_osk.stage(osk, osk_bin, osk_lib, 16384)
+    combined = work / 'combined-osk.bin'
+    script('addon-add-dir.py', candidate, combined, 'bin', osk_bin, 'Library', osk_lib)
+    packed = {name for name, _, _ in addon['read'](combined)}
+    required = {
+        'bin/unixnu-osk',
+        'Library/LaunchAgents/org.unixnu.osk.plist',
+        'Library/Input Methods/UnixNUTouchKeyboard.app/Contents/MacOS/UnixNUTouchKeyboard',
+        'Library/LaunchDaemons/org.unixnu.finder-windows.plist',
+    }
+    if not required.issubset(packed):
+        raise ValueError('on-screen keyboard packaging missed ' + ', '.join(sorted(required.difference(packed))))
     combined.replace(candidate)
     hashes = tools['addon_hashes'](candidate, work / 'signed')
     script('bundle-ipsw-trust.py', work / 'apple.bundle', *request['trust_modules'])

@@ -1,0 +1,253 @@
+diff --git a/GpuScanoutClient.h b/GpuScanoutClient.h
+index abfd69b..e0012ae 100644
+--- a/GpuScanoutClient.h
++++ b/GpuScanoutClient.h
+@@ -112,14 +112,19 @@ public:
+ private:
+     // Reads the scanout back with aligned 32-bit loads (the framebuffer is device memory; wider loads can fault) and compares the top rows with the
+     // surface the GPU copied. The lower part of the panel is skipped: the diagnostic renderer paints there. Evidence only; nothing is written.
++    // A turned frame (gpupresent::turned) is compared through the same rule; the alpha the kernels store opaque is not compared.
+     void verify(const NGPSwap &swap) {
+-        const uint32_t rows = swap.height < 400 ? swap.height : 400, words = swap.width;
++        const uint32_t rows = scanout_.height < 400 ? scanout_.height : 400, words = scanout_.width;
++        const bool turn = gpupresent::turned(swap.width, swap.height, scanout_.width, scanout_.height);
++        const size_t pitch = swap.stride / 4;
+         const volatile uint32_t *shown = (const volatile uint32_t *)scanout_.base;
+         const volatile uint32_t *surface = (const volatile uint32_t *)(uintptr_t)swap.address;
+         for (uint32_t y = 0; y < rows; ++y) {
+-            const volatile uint32_t *a = shown + (size_t)y * (scanout_.stride / 4), *b = surface + (size_t)y * (swap.stride / 4);
+-            for (uint32_t x = 0; x < words; ++x)
+-                if (a[x] != b[x]) {++stats_->mismatchRows; break;}
++            const volatile uint32_t *a = shown + (size_t)y * (scanout_.stride / 4);
++            for (uint32_t x = 0; x < words; ++x) {
++                const uint32_t b = turn ? surface[(size_t)(words - 1 - x) * pitch + y] : surface[(size_t)y * pitch + x];
++                if ((a[x] ^ b) & 0xffffffu) {++stats_->mismatchRows; break;}
++            }
+         }
+         ++stats_->verified;
+     }
+diff --git a/GpuScanoutPresenter.h b/GpuScanoutPresenter.h
+index 8c64a98..0b779dd 100644
+--- a/GpuScanoutPresenter.h
++++ b/GpuScanoutPresenter.h
+@@ -43,6 +43,13 @@ struct Frame {
+ 
+ enum Result { kOk = 0, kBadFrame, kBadScanout, kNoResource, kGpuFailed };
+ 
++// A landscape frame for a portrait scanout (width and height exchanged): the display driver reports the landscape size of a portrait
++// panel to the compositor (GopFramebuffer NativeLegacyRequest.h, native_legacy_blit_turned), and the copy turns the picture. Scanout
++// pixel (x, y) shows frame pixel (y, scanout width - 1 - x).
++inline bool turned(uint32_t frameWidth, uint32_t frameHeight, uint32_t scanoutWidth, uint32_t scanoutHeight) {
++    return frameWidth == scanoutHeight && frameHeight == scanoutWidth && frameWidth != frameHeight;
++}
++
+ class Presenter {
+ public:
+     Presenter(id<MTLDevice> device, const Scanout &scanout) : device_(device), scanout_(scanout) {
+@@ -57,9 +64,11 @@ public:
+         if (frame.format == NGP_RGBA16F_LINEAR || frame.format == NGP_RGBA16F_ENCODED) return convert(frame);
+         if (frame.format != NGP_BGRX8888) return kBadFrame;
+         const size_t page = (size_t)getpagesize(), row = (size_t)frame.width * 4;
++        const bool turn = turned(frame.width, frame.height, scanout_.width, scanout_.height);
+         if (!frame.base || ((uintptr_t)frame.base & (page - 1)) || !frame.bytes || (frame.bytes & (page - 1)) ||
+-            frame.width != scanout_.width || frame.height != scanout_.height || frame.stride < row ||
++            (!turn && (frame.width != scanout_.width || frame.height != scanout_.height)) || frame.stride < row ||
+             (size_t)frame.height > frame.bytes / frame.stride || frame.stride * (frame.height - 1) + row > frame.bytes) return kBadFrame;
++        if (turn) return turnedCopy(frame);
+         const uint32_t rows = gHalfRows.load(std::memory_order_relaxed) ? frame.height / 2 : frame.height;
+         id<MTLBuffer> source = sourceFor(frame);
+         if (!source) return kNoResource;
+@@ -106,32 +115,45 @@ public:
+         [commands waitUntilCompleted];
+         return commands.status == MTLCommandBufferStatusCompleted ? kOk : kGpuFailed;
+     }
+-    // A half-float frame: one thread per pixel, 16 x 8 threads a group (the kernel skips threads past the edges).
+-    Result convert(const Frame &frame) {
+-        const size_t page = (size_t)getpagesize(), row = (size_t)frame.width * 8;
+-        if (!frame.base || ((uintptr_t)frame.base & (page - 1)) || !frame.bytes || (frame.bytes & (page - 1)) ||
+-            frame.width != scanout_.width || frame.height != scanout_.height || frame.stride < row || (frame.stride & 3) ||
+-            (scanout_.stride & 3) || frame.stride * (frame.height - 1) + row > frame.bytes) return kBadFrame;
+-        const bool encoded = frame.format == NGP_RGBA16F_ENCODED;
+-        if (!pipeline(convert_, convertFailed_, @"scanout_convert") || !table(encoded)) return kNoResource;
++    // A turned BGRA frame: the kernel only, a blit cannot turn the picture.
++    Result turnedCopy(const Frame &frame) {
++        if ((frame.stride & 3) || (scanout_.stride & 3)) return kBadFrame;
++        if (!pipeline(opaqueTurned_, opaqueTurnedFailed_, @"scanout_opaque_turned")) return kNoResource;
++        return dispatch(frame, opaqueTurned_, nil);
++    }
++    // One thread per scanout pixel, 16 x 8 threads a group (the kernels skip threads past the edges).
++    Result dispatch(const Frame &frame, id<MTLComputePipelineState> state, id<MTLBuffer> table) {
+         id<MTLBuffer> source = sourceFor(frame);
+         if (!source) return kNoResource;
+         id<MTLCommandBuffer> commands = [queue_ commandBuffer];
+         id<MTLComputeCommandEncoder> encoder = commands ? [commands computeCommandEncoder] : nil;
+         if (!encoder) return kNoResource;
+-        const uint32_t params[4] = {frame.width, frame.height, (uint32_t)(frame.stride / 4), (uint32_t)(scanout_.stride / 4)};
+-        [encoder setComputePipelineState:convert_];
++        const uint32_t params[4] = {scanout_.width, scanout_.height, (uint32_t)(frame.stride / 4), (uint32_t)(scanout_.stride / 4)};
++        [encoder setComputePipelineState:state];
+         [encoder setBuffer:source offset:0 atIndex:0];
+         [encoder setBuffer:target_ offset:0 atIndex:1];
+-        [encoder setBuffer:tables_[encoded] offset:0 atIndex:2];
++        if (table) [encoder setBuffer:table offset:0 atIndex:2];
+         [encoder setBytes:params length:sizeof params atIndex:3];
+-        [encoder dispatchThreadgroups:MTLSizeMake((frame.width + 15) / 16, (frame.height + 7) / 8, 1)
++        [encoder dispatchThreadgroups:MTLSizeMake((scanout_.width + 15) / 16, (scanout_.height + 7) / 8, 1)
+                 threadsPerThreadgroup:MTLSizeMake(16, 8, 1)];
+         [encoder endEncoding];
+         [commands commit];
+         [commands waitUntilCompleted];
+         return commands.status == MTLCommandBufferStatusCompleted ? kOk : kGpuFailed;
+     }
++    // A half-float frame, as it is or turned.
++    Result convert(const Frame &frame) {
++        const size_t page = (size_t)getpagesize(), row = (size_t)frame.width * 8;
++        const bool turn = turned(frame.width, frame.height, scanout_.width, scanout_.height);
++        if (!frame.base || ((uintptr_t)frame.base & (page - 1)) || !frame.bytes || (frame.bytes & (page - 1)) ||
++            (!turn && (frame.width != scanout_.width || frame.height != scanout_.height)) || frame.stride < row || (frame.stride & 3) ||
++            (scanout_.stride & 3) || frame.stride * (frame.height - 1) + row > frame.bytes) return kBadFrame;
++        const bool encoded = frame.format == NGP_RGBA16F_ENCODED;
++        if (turn ? !pipeline(convertTurned_, convertTurnedFailed_, @"scanout_convert_turned")
++                 : !pipeline(convert_, convertFailed_, @"scanout_convert")) return kNoResource;
++        if (!table(encoded)) return kNoResource;
++        return dispatch(frame, turn ? convertTurned_ : convert_, tables_[encoded]);
++    }
+     // A kernel of the scanout library, made once; a failure is not retried (every later half-float frame then goes back to the display
+     // driver's own path, every BGRA frame to the blit).
+     bool pipeline(__strong id<MTLComputePipelineState> &state, bool &failed, NSString *name) {
+@@ -187,8 +209,8 @@ private:
+     Scanout scanout_;
+     id<MTLCommandQueue> queue_;
+     id<MTLBuffer> target_;
+-    id<MTLComputePipelineState> convert_ = nil, opaque_ = nil;
+-    bool convertFailed_ = false, opaqueFailed_ = false;
++    id<MTLComputePipelineState> convert_ = nil, opaque_ = nil, convertTurned_ = nil, opaqueTurned_ = nil;
++    bool convertFailed_ = false, opaqueFailed_ = false, convertTurnedFailed_ = false, opaqueTurnedFailed_ = false;
+     id<MTLBuffer> tables_[2] = {nil, nil};
+     Source sources_[kSources] = {};
+     uint64_t uses_ = 0;
+diff --git a/shaders/scanout_convert.ll b/shaders/scanout_convert.ll
+index 010993b..c7d2a8a 100644
+--- a/shaders/scanout_convert.ll
++++ b/shaders/scanout_convert.ll
+@@ -106,10 +106,113 @@ done:
+   ret void
+ }
+ 
++; scanout_convert_turned, scanout_opaque_turned: the same two kernels for a panel that scans out portrait while the picture is landscape.
++; p: scanout width, scanout height, source row pitch in words, destination row pitch in words; the picture is height x width. Scanout
++; pixel (x, y) shows picture pixel (y, width-1-x): the picture's top edge runs along the scanout's right edge, the rule of the display
++; driver's own copy (NativeLegacyRequest.h, native_legacy_blit_turned). Each thread writes the scanout in its own order, so a thread
++; group stores whole runs of a row.
++define void @scanout_convert_turned(ptr addrspace(1) noundef readonly "air-buffer-no-alias" %src, ptr addrspace(1) noundef "air-buffer-no-alias" %dst, ptr addrspace(1) noundef readonly "air-buffer-no-alias" %table, ptr addrspace(2) noundef readonly align 16 dereferenceable(16) "air-buffer-no-alias" %p, <2 x i32> noundef %gid) local_unnamed_addr #0 {
++entry:
++  %w = load i32, ptr addrspace(2) %p, align 16
++  %ph = getelementptr inbounds i32, ptr addrspace(2) %p, i64 1
++  %h = load i32, ptr addrspace(2) %ph, align 4
++  %pss = getelementptr inbounds i32, ptr addrspace(2) %p, i64 2
++  %ss = load i32, ptr addrspace(2) %pss, align 8
++  %pds = getelementptr inbounds i32, ptr addrspace(2) %p, i64 3
++  %ds = load i32, ptr addrspace(2) %pds, align 4
++  %x = extractelement <2 x i32> %gid, i64 0
++  %y = extractelement <2 x i32> %gid, i64 1
++  %inx = icmp ult i32 %x, %w
++  %iny = icmp ult i32 %y, %h
++  %in = and i1 %inx, %iny
++  br i1 %in, label %body, label %done
++
++body:
++  %x64 = zext i32 %x to i64
++  %y64 = zext i32 %y to i64
++  %ss64 = zext i32 %ss to i64
++  %last = add i32 %w, -1
++  %py = sub i32 %last, %x
++  %py64 = zext i32 %py to i64
++  %srow = mul i64 %py64, %ss64
++  %px2 = shl i64 %y64, 1
++  %si = add i64 %srow, %px2
++  %sp = getelementptr inbounds i32, ptr addrspace(1) %src, i64 %si
++  %lo = load i32, ptr addrspace(1) %sp, align 4
++  %si1 = add i64 %si, 1
++  %sp1 = getelementptr inbounds i32, ptr addrspace(1) %src, i64 %si1
++  %hi = load i32, ptr addrspace(1) %sp1, align 4
++  %r = and i32 %lo, 65535
++  %g = lshr i32 %lo, 16
++  %b = and i32 %hi, 65535
++  %r64 = zext i32 %r to i64
++  %g64 = zext i32 %g to i64
++  %b64 = zext i32 %b to i64
++  %rp = getelementptr inbounds i32, ptr addrspace(1) %table, i64 %r64
++  %gp = getelementptr inbounds i32, ptr addrspace(1) %table, i64 %g64
++  %bp = getelementptr inbounds i32, ptr addrspace(1) %table, i64 %b64
++  %rv = load i32, ptr addrspace(1) %rp, align 4
++  %gv = load i32, ptr addrspace(1) %gp, align 4
++  %bv = load i32, ptr addrspace(1) %bp, align 4
++  %rs = shl i32 %rv, 16
++  %gs = shl i32 %gv, 8
++  %rg = or i32 %rs, %gs
++  %rgb = or i32 %rg, %bv
++  %px = or i32 %rgb, -16777216
++  %ds64 = zext i32 %ds to i64
++  %drow = mul i64 %y64, %ds64
++  %di = add i64 %drow, %x64
++  %dp = getelementptr inbounds i32, ptr addrspace(1) %dst, i64 %di
++  store i32 %px, ptr addrspace(1) %dp, align 4
++  br label %done
++
++done:
++  ret void
++}
++
++define void @scanout_opaque_turned(ptr addrspace(1) noundef readonly "air-buffer-no-alias" %src, ptr addrspace(1) noundef "air-buffer-no-alias" %dst, ptr addrspace(2) noundef readonly align 16 dereferenceable(16) "air-buffer-no-alias" %p, <2 x i32> noundef %gid) local_unnamed_addr #0 {
++entry:
++  %w = load i32, ptr addrspace(2) %p, align 16
++  %ph = getelementptr inbounds i32, ptr addrspace(2) %p, i64 1
++  %h = load i32, ptr addrspace(2) %ph, align 4
++  %pss = getelementptr inbounds i32, ptr addrspace(2) %p, i64 2
++  %ss = load i32, ptr addrspace(2) %pss, align 8
++  %pds = getelementptr inbounds i32, ptr addrspace(2) %p, i64 3
++  %ds = load i32, ptr addrspace(2) %pds, align 4
++  %x = extractelement <2 x i32> %gid, i64 0
++  %y = extractelement <2 x i32> %gid, i64 1
++  %inx = icmp ult i32 %x, %w
++  %iny = icmp ult i32 %y, %h
++  %in = and i1 %inx, %iny
++  br i1 %in, label %body, label %done
++
++body:
++  %x64 = zext i32 %x to i64
++  %y64 = zext i32 %y to i64
++  %ss64 = zext i32 %ss to i64
++  %last = add i32 %w, -1
++  %py = sub i32 %last, %x
++  %py64 = zext i32 %py to i64
++  %srow = mul i64 %py64, %ss64
++  %si = add i64 %srow, %y64
++  %sp = getelementptr inbounds i32, ptr addrspace(1) %src, i64 %si
++  %v = load i32, ptr addrspace(1) %sp, align 4
++  %px = or i32 %v, -16777216
++  %ds64 = zext i32 %ds to i64
++  %drow = mul i64 %y64, %ds64
++  %di = add i64 %drow, %x64
++  %dp = getelementptr inbounds i32, ptr addrspace(1) %dst, i64 %di
++  store i32 %px, ptr addrspace(1) %dp, align 4
++  br label %done
++
++done:
++  ret void
++}
++
+ attributes #0 = { mustprogress nofree norecurse nosync nounwind willreturn "frame-pointer"="all" "min-legal-vector-width"="0" "no-builtins" "no-trapping-math"="true" "stack-protector-buffer-size"="8" }
+ 
+ !llvm.module.flags = !{!0, !1, !2, !3, !4, !5, !6, !7, !8}
+-!air.kernel = !{!9, !22}
++!air.kernel = !{!9, !22, !26, !27}
+ !air.compile_options = !{!17, !18}
+ !llvm.ident = !{!19}
+ !air.version = !{!20}
+@@ -141,3 +244,5 @@ attributes #0 = { mustprogress nofree norecurse nosync nounwind willreturn "fram
+ !23 = !{!12, !13, !25, !24}
+ !24 = !{i32 3, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint2", !"air.arg_name", !"gid"}
+ !25 = !{i32 2, !"air.buffer", !"air.buffer_size", i32 16, !"air.location_index", i32 3, i32 1, !"air.read", !"air.address_space", i32 2, !"air.arg_type_size", i32 16, !"air.arg_type_align_size", i32 16, !"air.arg_type_name", !"uint4", !"air.arg_name", !"p"}
++!26 = !{ptr @scanout_convert_turned, !10, !11}
++!27 = !{ptr @scanout_opaque_turned, !10, !23}

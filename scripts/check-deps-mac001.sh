@@ -43,6 +43,14 @@ else
     echo "  MISS bison >= 3.7 (brew install bison; /opt/homebrew/opt/bison/bin must be on PATH)"; fail=1
 fi
 for t in llvm-objcopy ld.lld rustc cargo; do check "$t" "Rust llvm-tools / Homebrew llvm"; done
+if have cargo && have rustc; then
+    if cargo +1.98.0 --version >/dev/null 2>&1 && rustc +1.98.0 --version >/dev/null 2>&1; then
+        echo "  OK   rustup +1.98.0     $(command -v cargo)"
+    else
+        echo "  MISS rustup cargo/rustc proxy (Homebrew rust rejects +1.98.0; put rustup proxies first on PATH)"
+        fail=1
+    fi
+fi
 if [ -n "${LLD:-}" ] && [ -x "$LLD" ]; then echo "  OK   LLD=$LLD"; else echo "  MISS ld.lld (set LLD=/path/to/ld.lld)"; fail=1; fi
 
 echo "== Repo-local inputs =="

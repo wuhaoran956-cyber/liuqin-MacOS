@@ -25,6 +25,19 @@ if [ ! -f "$SEED" ]; then
     exit 1
 fi
 
+# The vendored AppleKeyStoreState driver rejects SecureToken selectors unless this patch is present.
+# mac001 compiles core/UniXNU directly. That directory is not its own git checkout, so apply with patch(1).
+AKS_DIR="$CORE/drivers/AppleKeyStoreState"
+AKS_PATCH="$ROOT/patches/applekeystorestate/0001-securetoken.patch"
+if [ -f "$AKS_PATCH" ]; then
+    if patch -d "$AKS_DIR" -p1 --dry-run --forward --silent < "$AKS_PATCH" >/dev/null 2>&1; then
+        patch -d "$AKS_DIR" -p1 --forward --silent < "$AKS_PATCH"
+    elif ! grep -q NATIVE_AKS_SECURETOKEN "$AKS_DIR/NativeKeyStoreEvents.cpp" || [ ! -f "$AKS_DIR/NativeKeyStoreSecureToken.h" ]; then
+        echo "error: AppleKeyStoreState SecureToken patch does not apply cleanly: $AKS_PATCH" >&2
+        exit 1
+    fi
+fi
+
 # First-time tree / IPSW extraction. Safe to repeat: unixnu reuses caches.
 if [ ! -d "$TREE" ]; then
     ( cd "$CORE"
@@ -51,6 +64,16 @@ if [ "${SKIP_METAL:-0}" != 1 ]; then
         --mesa-src "$ROOT/migration/.cache/mesa-work" \
         --mesa-host "$ROOT/migration/build/mesa-compiler-host" \
         > "$LOG_DIR/build-native-metal.log" 2>&1
+    if [ -n "${LIUQIN_TURNIP_METAL:-}" ]; then
+        echo "== TurnipMetal bundle ($LIUQIN_TURNIP_METAL) =="
+        if [ ! -f "$LIUQIN_TURNIP_METAL/Contents/MacOS/TurnipMetal" ] || \
+           [ ! -f "$LIUQIN_TURNIP_METAL/Contents/Resources/libAdrenoCompiler.dylib" ]; then
+            echo "LIUQIN_TURNIP_METAL is not a valid TurnipMetal.bundle: $LIUQIN_TURNIP_METAL" >&2
+            exit 1
+        fi
+    else
+        echo "== TurnipMetal bundle not set; packing m2v NativeAdrenoMetal only =="
+    fi
     echo "== runtime addon + owner trust (${RUNTIME_ARGS[*]:-base}) =="
     python3 "$ROOT/scripts/native-runtime-mac001.py" ${RUNTIME_ARGS[@]+"${RUNTIME_ARGS[@]}"} \
         > "$LOG_DIR/runtime-wifi.log" 2>&1

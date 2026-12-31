@@ -32,6 +32,7 @@
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include "WifiAwdlIoucRing.h"
+#include "WifiAddress.h"
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-anon-enum-enum-conversion"   // the family's headers mix anonymous enums
 #define __PRIVATE_SPI__   // the shipped family uses IONetworkController's reserved slots 2-5 (outputStart ... networkInterfaceNotification)
@@ -131,22 +132,21 @@ static_assert(sizeof(sheng_apple80211req_wire) == 40 &&
 
 namespace {
 
-// The WiFi radio's address, as WifiProbe.cpp's boardMac makes it: FNV-1a of /chosen/unique-chip-id, locally administered, unicast.
+// The Wi-Fi radio's address: one per tablet, from /chosen/unique-chip-id (WifiAddress.h).
 bool radioAddress(uint8_t m[6]) {
     IORegistryEntry *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane);
     OSData *id = chosen ? OSDynamicCast(OSData, chosen->getProperty("unique-chip-id")) : nullptr;
-    uint64_t seed = 0;
-    if (id && id->getLength() >= sizeof seed) memcpy(&seed, id->getBytesNoCopy(), sizeof seed);
+    uint64_t chip = 0;
+    if (id && id->getLength() >= sizeof chip) memcpy(&chip, id->getBytesNoCopy(), sizeof chip);
     OSSafeReleaseNULL(chosen);
-    if (!seed) return false;
-    uint64_t h = 0xcbf29ce484222325ull;
-    for (unsigned i = 0; i < 8; ++i) h = (h ^ ((seed >> (8 * i)) & 0xff)) * 0x100000001b3ull;
-    for (unsigned i = 0; i < 6; ++i) m[i] = (uint8_t)(h >> (8 * i));
-    m[0] = (uint8_t)((m[0] & 0xfe) | 0x02);
+    // Chip id 1 is the build default when none is passed; every such image would share one address.
+    liuqin_wifi_address(chip, chip != 0 && chip != 1, m);
     return true;
 }
 
 }  // namespace
+
+extern "C" void sheng_ethernet_radio_address(uint8_t out[6]) { radioAddress(out); }
 
 // The wireless framework's connection to the interface (IOServiceOpen type 0), the transport it uses before it falls back to ioctls;
 // only this one returns the request's own result, which the framework's scan needs to find the end of the result list. Methods, as

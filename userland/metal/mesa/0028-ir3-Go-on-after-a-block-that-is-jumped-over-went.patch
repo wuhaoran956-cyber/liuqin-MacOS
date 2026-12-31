@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 27 Dec 2026 16:00:00 +0800
+Subject: [PATCH] ir3: Go on after a block that is jumped over went away
+
+opt_jump() started over with the first block each time a block had no
+predecessor left. A shader of thousands of blocks loses about as many of them,
+and each time all instructions were visited again: in the general shader of
+macOS' Core Animation this took a fifth of the time of the whole compile.
+
+Only a block that the jump went to before can go away, which is not the one
+being looked at, so nothing keeps the walk from going on. But a jump has to be
+followed to its end before it is dropped for leading to the next block, or the
+two sides of a predicated region end at different blocks.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/freedreno/ir3/ir3_legalize.c | 18 ++++++++++--------
+ 1 file changed, 10 insertions(+), 8 deletions(-)
+
+diff --git a/src/freedreno/ir3/ir3_legalize.c b/src/freedreno/ir3/ir3_legalize.c
+index ecec444..7925718 100644
+--- a/src/freedreno/ir3/ir3_legalize.c
++++ b/src/freedreno/ir3/ir3_legalize.c
+@@ -1180,15 +1180,17 @@ opt_jump(struct ir3 *ir)
+          if (!is_flow(instr) || !instr->cat0.target)
+             continue;
+ 
+-         struct ir3_block *tblock = resolve_dest_block(instr->cat0.target);
+-         if (tblock != instr->cat0.target) {
++         /* Follow the jumps all the way before a jump to the next block goes
++          * below: the two sides of a predicated region have to end up at the
++          * same block. A block that is jumped over may go away. It is never
++          * this one, as jumps are only followed forwards, so go on from here:
++          * starting over would visit all blocks once more for each that goes.
++          */
++         struct ir3_block *tblock;
++         while ((tblock = resolve_dest_block(instr->cat0.target)) !=
++                instr->cat0.target) {
+             progress = true;
+-
+-            /* Exit early if we deleted a block to avoid iterator
+-             * weirdness/assert fails
+-             */
+-            if (retarget_jump(instr, tblock))
+-               return true;
++            retarget_jump(instr, tblock);
+          }
+       }
+ 

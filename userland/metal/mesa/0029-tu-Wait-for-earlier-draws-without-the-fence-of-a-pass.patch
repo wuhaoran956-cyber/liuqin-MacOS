@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 27 Dec 2026 16:00:00 +0800
+Subject: [PATCH] tu: Wait for earlier draws without the fence of a pass
+
+A draw that reads the attachments it renders to waits for the draws before
+it with SUBPASS_FENCE. The first A7XX, among them the Adreno 730, do not have
+that event and went on at once: parts of a path that had not reached GMEM yet
+were missing from what the shader read. In macOS those were square holes in
+rounded rectangles, symbols and icons.
+
+They invalidate UCHE and wait until the GPU is idle, as Turnip does for the
+dependencies of a subpass on them.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/freedreno/vulkan/tu_cmd_buffer.cc | 12 +++++++++---
+ 1 file changed, 9 insertions(+), 3 deletions(-)
+
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index 81f7de5..46b895e 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -9016,9 +9016,15 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
+    const bool reads_attachments =
+       cmd->state.shaders[MESA_SHADER_FRAGMENT]->fs.dynamic_input_attachments_used;
+    /* Overlapping primitives take turns only with others in raster order. */
+-   if (reads_attachments && !rp->last_draw_ordered)
+-      cmd->state.renderpass_cache.flush_bits |=
+-         TU_CMD_FLAG_CACHE_INVALIDATE_GMEM | TU_CMD_FLAG_SUBPASS_SLICE_FENCE;
++   if (reads_attachments && !rp->last_draw_ordered) {
++      /* The first A7XX lack the event that waits for this alone. */
++      if (cmd->device->physical_device->info->props.has_subpass_fence)
++         cmd->state.renderpass_cache.flush_bits |=
++            TU_CMD_FLAG_CACHE_INVALIDATE_GMEM | TU_CMD_FLAG_SUBPASS_SLICE_FENCE;
++      else
++         cmd->state.renderpass_cache.flush_bits |=
++            TU_CMD_FLAG_CACHE_INVALIDATE | TU_CMD_FLAG_WAIT_FOR_IDLE;
++   }
+    rp->last_draw_ordered = reads_attachments;
+ 
+    tu_emit_cache_flush_renderpass<CHIP>(cmd);
+-- 
+2.43.0
+

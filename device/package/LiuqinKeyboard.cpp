@@ -7,6 +7,7 @@
 #include "LiuqinInputBoard.h"
 #include "QcomRpmh.h"
 #include "AppsSmmuLock.h"
+#include <IOKit/IOMessage.h>
 #include <libkern/OSKextLib.h>
 #include <mach/kmod.h>
 extern "C" {
@@ -270,7 +271,16 @@ bool readFrame(uint8_t *frame) {
     return false;
 }
 
+void publishAttached(bool attached) {
+    if (!hid) return;
+    hid->setProperty("keyboard-cover-attached", attached);
+    hid->messageClients(kIOMessageServicePropertyChange, const_cast<char *>("keyboard-cover-attached"));
+}
+
 void parse(const uint8_t *frame) {
+    Wn8030Frame decoded = {};
+    if (wn8030_parse(frame, &decoded) == Wn8030Attach && decoded.attached >= 0)
+        publishAttached(decoded.attached != 0);
     if (kb->reads <= 8) printf("LQ103 KEYBOARD RAW n=%u %02x%02x%02x%02x%02x%02x%02x%02x %02x%02x%02x%02x%02x%02x%02x%02x\n",
         kb->reads, frame[0], frame[1], frame[2], frame[3], frame[4], frame[5], frame[6], frame[7],
         frame[8], frame[9], frame[10], frame[11], frame[12], frame[13], frame[14], frame[15]);

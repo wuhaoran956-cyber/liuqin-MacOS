@@ -38,6 +38,26 @@ if [ -z "$RUST_LLVM" ] && command -v rustc >/dev/null 2>&1; then
   fi
   unset _rust_sysroot _rust_host
 fi
+if [ -z "$RUST_LLVM" ] && command -v rustup >/dev/null 2>&1; then
+  for _tc in stable 1.98.0; do
+    _rust_sysroot="$(rustup run "$_tc" rustc --print sysroot 2>/dev/null || true)"
+    _rust_host="$(rustup run "$_tc" rustc -vV 2>/dev/null | awk '/^host:/{print $2}')"
+    if [ -n "$_rust_sysroot" ] && [ -n "$_rust_host" ] && [ -x "$_rust_sysroot/lib/rustlib/$_rust_host/bin/llvm-objcopy" ]; then
+      RUST_LLVM="$_rust_sysroot/lib/rustlib/$_rust_host/bin"
+      break
+    fi
+  done
+  unset _tc _rust_sysroot _rust_host
+fi
+if [ -z "$RUST_LLVM" ]; then
+  for _cand in "$HOME"/.rustup/toolchains/*/lib/rustlib/*/bin; do
+    if [ -x "$_cand/llvm-objcopy" ]; then
+      RUST_LLVM="$_cand"
+      break
+    fi
+  done
+  unset _cand
+fi
 [ -n "$RUST_LLVM" ] && export RUST_LLVM
 
 # Tool search path: repo helper tools, Rust LLVM tools, Cargo, Homebrew (Intel/Apple Silicon),
@@ -45,7 +65,12 @@ fi
 # Optional host-specific extra tool directory (e.g. legacy non-Homebrew tools).
 # Never set this to an iPadOS source tree; use it only for standalone host binaries.
 _extra_bin="${LIUQIN_EXTRA_BIN:-}"
-export PATH="${_extra_bin:+$_extra_bin:}$LIUQIN_MAC/tools:${RUST_LLVM:+$RUST_LLVM:}$HOME/.cargo/bin:/opt/homebrew/opt/bison/bin:/opt/homebrew/bin:/usr/local/opt/bison/bin:/usr/local/bin:${DEVELOPER_DIR:+$DEVELOPER_DIR/usr/bin:$DEVELOPER_DIR/Toolchains/XcodeDefault.xctoolchain/usr/bin:}/usr/bin:/bin:/usr/sbin:/sbin"
+_ci_venv=""
+[ -x "$HOME/.mac001-ci-venv/bin/python3" ] && _ci_venv="$HOME/.mac001-ci-venv/bin:"
+# Homebrew rust is a real cargo/rustc and rejects `+1.98.0`. rustup proxies must come first.
+# Homebrew rustup is keg-only, so its proxies live in opt/rustup/bin rather than the brew prefix.
+export PATH="${_ci_venv}${_extra_bin:+$_extra_bin:}$LIUQIN_MAC/tools:${RUST_LLVM:+$RUST_LLVM:}$HOME/.cargo/bin:/opt/homebrew/opt/rustup/bin:/usr/local/opt/rustup/bin:/opt/homebrew/opt/bison/bin:/opt/homebrew/bin:/usr/local/opt/bison/bin:/usr/local/bin:${DEVELOPER_DIR:+$DEVELOPER_DIR/usr/bin:$DEVELOPER_DIR/Toolchains/XcodeDefault.xctoolchain/usr/bin:}/usr/bin:/bin:/usr/sbin:/sbin"
+unset _ci_venv
 export PATH="${PATH#:}"
 unset _extra_bin
 
