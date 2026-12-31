@@ -1,0 +1,49 @@
+diff --git a/NativeGOPPresenter.cpp b/NativeGOPPresenter.cpp
+--- a/NativeGOPPresenter.cpp
++++ b/NativeGOPPresenter.cpp
+@@ -54,11 +54,12 @@
+     void dropKept();
+     IOReturn waitSwap(task_t,uint64_t timeoutMs,NGPSwap *);
+     IOReturn completeSwap(uint64_t sequence,int status);
+-    void abandonSwap();
+ public:
++    void abandonSwap();
+     void setMemorySource(IOService *source) {memorySource=source;}
+     static IOReturn handoffCall(uint32_t op,task_t task,const void *in,size_t inSize,void *out,size_t outSize);
+     static IOMemoryDescriptor *handoffMemory();
++    IOMemoryDescriptor *deliveredFrame(uint64_t sequence);
+     bool offer(void *display,IOMemoryDescriptor *,uint64_t stride,uint32_t width,uint32_t height,uint32_t format);
+ private:
+     IOReturn transfer(task_t,const NGPPresent &,NGPTransfer *);
+@@ -187,6 +188,12 @@
+     swap.delivered=true;
+     IOMemoryDescriptor *memory=swap.memory;memory->retain();
+     const uint64_t sequence=swap.sequence,stride=swap.stride;const uint32_t width=swap.width,height=swap.height,format=swap.format;
++    if(!task) {
++        // The caller is a GPU driver that has the surface itself and asks for it with native_gop_handoff_frame: nothing to map.
++        *out={};out->sequence=sequence;out->bytes=memory->getLength();out->stride=stride;
++        out->width=width;out->height=height;out->format=format;
++        IOLockUnlock(gate);memory->release();return kIOReturnSuccess;
++    }
+     IOMemoryMap *map=nullptr;uint32_t id=0;
+     for(Kept &k:kept)if(k.map && k.memory==memory && k.task==task && k.map->getLength()==memory->getLength()) {
+         map=k.map;map->retain();id=k.id;k.used=++keptUse;break;
+@@ -288,6 +295,18 @@
+     if(memory)memory->retain();
+     return memory;
+ }
++// The memory of the frame waitSwap delivered under this number, retained; null once it is complete.
++IOMemoryDescriptor *NativeGOPPresenter::deliveredFrame(uint64_t sequence) {
++    IOLockLock(gate);
++    IOMemoryDescriptor *memory=swap.offered && swap.delivered && swap.sequence==sequence?swap.memory:nullptr;
++    if(memory)memory->retain();
++    IOLockUnlock(gate);return memory;
++}
++extern "C" IOMemoryDescriptor *native_gop_handoff_frame(uint64_t sequence) {
++    NativeGOPPresenter *p=gHandoff;return p?p->deliveredFrame(sequence):nullptr;
++}
++// The client that waited for frames is gone, with or without one: the display driver copies again.
++extern "C" void native_gop_handoff_abandon(void) {if(NativeGOPPresenter *p=gHandoff)p->abandonSwap();}
+ extern "C" IOReturn native_gop_handoff_call(uint32_t op,task_t task,const void *in,size_t inSize,void *out,size_t outSize) {
+     return NativeGOPPresenter::handoffCall(op,task,in,inSize,out,outSize);
+ }

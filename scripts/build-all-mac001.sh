@@ -51,6 +51,16 @@ if [ "${SKIP_METAL:-0}" != 1 ]; then
         --mesa-src "$ROOT/migration/.cache/mesa-work" \
         --mesa-host "$ROOT/migration/build/mesa-compiler-host" \
         > "$LOG_DIR/build-native-metal.log" 2>&1
+    if [ -n "${LIUQIN_TURNIP_METAL:-}" ]; then
+        echo "== TurnipMetal bundle ($LIUQIN_TURNIP_METAL) =="
+        if [ ! -f "$LIUQIN_TURNIP_METAL/Contents/MacOS/TurnipMetal" ] || \
+           [ ! -f "$LIUQIN_TURNIP_METAL/Contents/Resources/libAdrenoCompiler.dylib" ]; then
+            echo "LIUQIN_TURNIP_METAL is not a valid TurnipMetal.bundle: $LIUQIN_TURNIP_METAL" >&2
+            exit 1
+        fi
+    else
+        echo "== TurnipMetal bundle not set; packing m2v NativeAdrenoMetal only =="
+    fi
     echo "== runtime addon + owner trust (${RUNTIME_ARGS[*]:-base}) =="
     python3 "$ROOT/scripts/native-runtime-mac001.py" ${RUNTIME_ARGS[@]+"${RUNTIME_ARGS[@]}"} \
         > "$LOG_DIR/runtime-wifi.log" 2>&1

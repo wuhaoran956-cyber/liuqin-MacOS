@@ -1,0 +1,134 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xiaomi-pad-6pro-2-macos contributors <noreply@github.com>
+Date: Sun, 27 Dec 2026 12:00:00 +0800
+Subject: [PATCH] tu: Draw with packets from memory on A7XX
+
+A7XX has two levels of command buffers. The CP firmware of the Adreno 730
+takes a call from the second one, where the draws of a pass are, for the level
+of draw states, which the draws in those packets need themselves. Only A8XX has
+a level of its own for it.
+
+So let the packets be an entry of the pass's stream, which the primary calls
+like the others, and have the CP wait before that call: between two calls with
+nothing in between it fetches the second one's start early, before what the GPU
+still writes there.
+---
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -9726,9 +9726,14 @@
+    /* From here and not from the primary, which has the CP fetch the start of
+     * one buffer while it runs the one before, with barriers yet to come.
+     */
+-   tu_cs_emit_pkt7(cs, CP_INDIRECT_BUFFER, 3);
+-   tu_cs_emit_qw(cs, packets);
+-   tu_cs_emit(cs, bytes / sizeof(uint32_t));
++   if (CHIP >= A8XX) {
++      tu_cs_emit_pkt7(cs, CP_INDIRECT_BUFFER, 3);
++      tu_cs_emit_qw(cs, packets);
++      tu_cs_emit(cs, bytes / sizeof(uint32_t));
++   } else {
++      /* These have no third level but that of draw states. */
++      tu_cs_add_memory(cs, packets, bytes);
++   }
+ 
+    cmd->state.dirty |= TU_CMD_DIRTY_DRAW_STATE;
+    trace_end_draw(&cmd->rp_trace, cs);
+diff --git a/src/freedreno/vulkan/tu_cs.cc b/src/freedreno/vulkan/tu_cs.cc
+--- a/src/freedreno/vulkan/tu_cs.cc
++++ b/src/freedreno/vulkan/tu_cs.cc
+@@ -295,6 +295,34 @@
+ }
+ 
+ /**
++ * Have whoever calls this command stream call SIZE bytes of packets at IOVA
++ * here, on the level of the stream's own entries.
++ */
++VkResult
++tu_cs_add_memory(struct tu_cs *cs, uint64_t iova, uint32_t size)
++{
++   assert(cs->mode == TU_CS_MODE_GROW && !cs->cond_stack_depth);
++
++   if (cs->status != VK_SUCCESS)
++      return cs->status;
++
++   if (!tu_cs_is_empty(cs))
++      tu_cs_add_entry(cs);
++
++   VkResult result = tu_cs_reserve_entry(cs);
++   if (result != VK_SUCCESS) {
++      tu_cs_fail(cs, result);
++      return result;
++   }
++
++   cs->entries[cs->entry_count++] = (struct tu_cs_entry) {
++      .size = size,
++      .iova = iova,
++   };
++   return VK_SUCCESS;
++}
++
++/**
+  * Begin (or continue) command packet emission.  This does nothing but sanity
+  * checks currently.  \a cs must not be in TU_CS_MODE_SUB_STREAM mode.
+  */
+diff --git a/src/freedreno/vulkan/tu_cs.h b/src/freedreno/vulkan/tu_cs.h
+--- a/src/freedreno/vulkan/tu_cs.h
++++ b/src/freedreno/vulkan/tu_cs.h
+@@ -57,6 +57,9 @@
+ 
+    uint32_t size;
+    uint32_t offset;
++
++   /* Without a bo: packets that are not the driver's, see tu_cs_add_memory() */
++   uint64_t iova;
+ };
+ 
+ struct tu_cs_memory {
+@@ -306,6 +309,9 @@
+ VkResult
+ tu_cs_reserve_space(struct tu_cs *cs, uint32_t reserved_size);
+ 
++VkResult
++tu_cs_add_memory(struct tu_cs *cs, uint64_t iova, uint32_t size);
++
+ /* Write sink for OOM state: tu_cs_emit writes here harmlessly instead of
+  * needing a per-dword status branch that would prevent vectorization.
+  * Sized to the PM4 maximum (14-bit count field + header = 16384 dwords) so
+@@ -531,13 +537,13 @@
+ static inline void
+ tu_cs_emit_ib(struct tu_cs *cs, const struct tu_cs_entry *entry)
+ {
+-   assert(entry->bo);
+-   assert(entry->size && entry->offset + entry->size <= entry->bo->size);
++   assert(entry->bo || entry->iova);
++   assert(entry->size && (!entry->bo || entry->offset + entry->size <= entry->bo->size));
+    assert(entry->size % sizeof(uint32_t) == 0);
+    assert(entry->offset % sizeof(uint32_t) == 0);
+ 
+    tu_cs_emit_pkt7(cs, CP_INDIRECT_BUFFER, 3);
+-   tu_cs_emit_qw(cs, entry->bo->iova + entry->offset);
++   tu_cs_emit_qw(cs, (entry->bo ? entry->bo->iova : entry->iova) + entry->offset);
+    tu_cs_emit(cs, entry->size / sizeof(uint32_t));
+ }
+ 
+@@ -560,8 +566,17 @@
+ tu_cs_emit_call(struct tu_cs *cs, const struct tu_cs *target)
+ {
+    assert(target->mode == TU_CS_MODE_GROW);
+-   for (uint32_t i = 0; i < target->entry_count; i++)
++   for (uint32_t i = 0; i < target->entry_count; i++) {
++      /* The CP fetches the start of a buffer while it runs the one before, if
++       * nothing is between the two calls. What the GPU writes until then is
++       * to be seen, so have it wait.
++       */
++      if (!target->entries[i].bo) {
++         tu_cs_emit_pkt7(cs, CP_WAIT_MEM_WRITES, 0);
++         tu_cs_emit_pkt7(cs, CP_WAIT_FOR_ME, 0);
++      }
+       tu_cs_emit_ib(cs, target->entries + i);
++   }
+ }
+ 
+ /**
+-- 

@@ -12,6 +12,10 @@
 extern "C" IOReturn native_adreno_new_user_client(IOService *,task_t,void *,UInt32,OSDictionary *,IOUserClient **,unsigned);
 extern "C" boolean_t PE_parse_boot_argn(const char *,void *,int);
 extern "C" void native_adreno_note_property_read(const char *);
+/* liuqin (drivers/LiuqinGpu/LiuqinGpuStart.cpp of the device): once the driver of drivers/LiuqinGpu has the GPU, every
+ * connection is its. */
+extern "C" bool liuqin_gpu_started(void);
+extern "C" IOReturn liuqin_gpu_new_user_client(IOService *,task_t,void *,UInt32,OSDictionary *,IOUserClient **);
 
 class AGXAccelerator : public NATIVE_ACCELERATOR_BASE {
     OSDeclareDefaultStructors(AGXAccelerator)
@@ -27,6 +31,7 @@ OSDefineMetaClassAndStructors(AGXAccelerator,NATIVE_ACCELERATOR_BASE)
 IOReturn AGXAccelerator::newUserClient(task_t owningTask,void *securityID,UInt32 type,OSDictionary *properties,
     IOUserClient **handler)
 {
+    if(liuqin_gpu_started())return liuqin_gpu_new_user_client(this,owningTask,securityID,type,properties,handler);
     unsigned limit=0;   /* gpu-metal-opens: connections granted to each process name (0 = unlimited, as on Apple GPUs) */
     PE_parse_boot_argn("gpu-metal-opens",&limit,sizeof(limit));
     return native_adreno_new_user_client(this,owningTask,securityID,type,properties,handler,limit);

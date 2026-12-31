@@ -227,7 +227,7 @@ kernel_args = [
   "gpu-power=9",
   "gpu-metal=1",
   "gpu-dcvs=1",
-  "gpu-dcvs-min=1",
+  "gpu-dcvs-min=5",
   "gpu-dcvs-boost-ms=300",
   "thermal-level=1",
   "fb-gpu=1",
@@ -239,7 +239,6 @@ kernel_args = [
   "usb=1",
   "adsp=2",
   "battery=1",
-  "charge-auth=1",
   "audio=5",
   "wifi=1",
   # Start the built-in identity interface for TimeSync even without Wi-Fi.
@@ -254,6 +253,8 @@ kernel_args = [
   "armcpu-self-ipi=1",
   "armcpu-edge=1",
   "vmm-hide=AppleIDSettings,akd,adid,appstoreagent,cloudd",
+  "gpu-turnip=1",
+  "mem-speed=1",
 ]
 
 [payload.runtime]
@@ -293,12 +294,14 @@ artwork-display-gamut = "sRGB"
 
 [adt.product.u32]
 thin-bezel = 1
+"artwork-device-subtype" = 0
 
 [adt.defaults.u32]
 sleep-disabled = 0
 # Qualcomm Gunyah runs at EL2; no Apple PMGR or SEP present.
 vmm-present = 1
 "kern.maxvnodes" = 78848
+"no-effaceable-storage" = 1
 
 [adt.chosen.u32]
 # SM8475 has no Apple CTRR hardware.

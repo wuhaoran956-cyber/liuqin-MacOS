@@ -10,6 +10,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import shutil
 from pathlib import Path
 import struct
 import subprocess
@@ -454,9 +455,25 @@ asm.write_text(text)
 sdk = run(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'], text=True).strip()
 run(['xcrun', 'clang', '-target', TRIPLE, '-isysroot', sdk, '-c', asm, '-o', OUT / 'original-bindings.o'])
 run(['xcrun', 'clang', '-target', TRIPLE, '-isysroot', sdk, '-c', OUT / 'original-addresses.S', '-o', OUT / 'original-addresses.o'])
-llvm = Path(run(['brew', '--prefix', 'llvm'], text=True).strip()) / 'bin'
+def llvm_objcopy():
+    found = shutil.which('llvm-objcopy')
+    if found:
+        return Path(found)
+    for candidate in (Path('/opt/homebrew/opt/llvm/bin/llvm-objcopy'),
+                      Path('/usr/local/opt/llvm/bin/llvm-objcopy')):
+        if candidate.is_file():
+            return candidate
+    try:
+        prefix = run(['brew', '--prefix', 'llvm'], text=True).strip()
+        candidate = Path(prefix) / 'bin/llvm-objcopy'
+        if candidate.is_file():
+            return candidate
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        pass
+    sys.exit('llvm-objcopy not found (PATH, Homebrew llvm, or rust llvm-tools)')
+
 late = OUT / 'NativeLegacyDisplay.late.o'
-run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_NativeLegacyDisplay.cpp', obj, late])
+run([llvm_objcopy(), '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_NativeLegacyDisplay.cpp', obj, late])
 
 # The board probe and the owned support code, compiled with the kernel's own C++ flags.
 r = json.loads((ROOT / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/IOPlatformExpert.cpo.json').read_text().strip().rstrip(','))

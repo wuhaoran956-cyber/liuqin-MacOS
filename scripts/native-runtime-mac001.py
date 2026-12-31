@@ -42,6 +42,27 @@ with tempfile.TemporaryDirectory(dir=out) as tmp:
     files = [item for item in original if not item[0].startswith(legacy) and item[0] not in names]
     candidate = work / 'desktop-addon.bin'
     addon['write'](candidate, files + replacement)
+    # Optional TurnipMetal.bundle: keep NativeAdrenoMetal (m2v) as the fallback plugin.
+    turnip = os.environ.get('LIUQIN_TURNIP_METAL', '').strip()
+    if turnip:
+        bundle = Path(turnip)
+        executable = bundle / 'Contents/MacOS/TurnipMetal'
+        compiler = bundle / 'Contents/Resources/libAdrenoCompiler.dylib'
+        info = bundle / 'Contents/Info.plist'
+        if not (bundle.is_dir() and executable.is_file() and compiler.is_file() and info.is_file()):
+            raise ValueError('LIUQIN_TURNIP_METAL is not a valid TurnipMetal.bundle: ' + turnip)
+        combined = work / 'combined-turnip.bin'
+        script('addon-add-dir.py', candidate, combined, 'GPUBundles/TurnipMetal.bundle', bundle)
+        packed = {name for name, _, _ in addon['read'](combined)}
+        required = {
+            'GPUBundles/TurnipMetal.bundle/Contents/MacOS/TurnipMetal',
+            'GPUBundles/TurnipMetal.bundle/Contents/Resources/libAdrenoCompiler.dylib',
+            'GPUBundles/TurnipMetal.bundle/Contents/Info.plist',
+            prefix + 'Contents/MacOS/NativeAdrenoMetal',
+        }
+        if not required.issubset(packed):
+            raise ValueError('TurnipMetal packaging missed ' + ', '.join(sorted(required.difference(packed))))
+        combined.replace(candidate)
     if with_bt:
         bt = work / 'bluetooth'
         os_work = work / 'os'

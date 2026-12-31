@@ -4,13 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: "macOS runner"
+        description: "macOS runner (macos-26 is Apple Silicon / arm64; macos-26-intel is Intel)"
         required: false
-        default: "macos-26-intel"
+        default: "macos-26"
         type: choice
         options:
-          - macos-26-intel
           - macos-26
+          - macos-26-intel
           - macos-15
       with_wireless:
         description: "Build WCN6855 Wi-Fi + QCA6490 Bluetooth (requires WCN_FW_DEPLOY_KEY)"
@@ -34,7 +34,7 @@ env:
 
 jobs:
   build:
-    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
+    runs-on: ${{ inputs.runner || 'macos-26' }}
     timeout-minutes: 240
     steps:
       - name: Checkout liuqin-MacOS
@@ -53,6 +53,11 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           df -h /
+          echo "runner arch: $(uname -m)"
+          BREW_PREFIX="$(brew --prefix)"
+          echo "Homebrew prefix: $BREW_PREFIX"
+          echo "$BREW_PREFIX/bin" >> "$GITHUB_PATH"
+          export PATH="$BREW_PREFIX/bin:$PATH"
           XCODE_APP=$(ls -d /Applications/Xcode_26*.app /Applications/Xcode*.app 2>/dev/null | sort -V | tail -n1)
           echo "Using Xcode: $XCODE_APP"
           sudo xcode-select -s "$XCODE_APP/Contents/Developer"
@@ -68,26 +73,30 @@ jobs:
           SYSROOT=$(rustc --print sysroot)
           LLVM_BIN=$(dirname "$(find "$SYSROOT" -name llvm-objcopy -type f | head -n1)")
           echo "Rust LLVM bin: $LLVM_BIN"
-          sudo mkdir -p /usr/local/bin /usr/local/opt/llvm/bin /opt/homebrew/opt/llvm/bin
+          sudo mkdir -p "$BREW_PREFIX/bin" /usr/local/bin /usr/local/opt/llvm/bin /opt/homebrew/opt/llvm/bin
           for f in "$LLVM_BIN"/llvm-*; do
             [ -x "$f" ] || continue
             bn=$(basename "$f")
+            sudo ln -sf "$f" "$BREW_PREFIX/bin/$bn"
             sudo ln -sf "$f" "/usr/local/bin/$bn"
             sudo ln -sf "$f" "/usr/local/opt/llvm/bin/$bn"
             sudo ln -sf "$f" "/opt/homebrew/opt/llvm/bin/$bn"
           done
           if [ -x "$LLVM_BIN/rust-lld" ]; then
+            sudo ln -sf "$LLVM_BIN/rust-lld" "$BREW_PREFIX/bin/ld.lld"
             sudo ln -sf "$LLVM_BIN/rust-lld" /usr/local/bin/ld.lld
             sudo ln -sf "$LLVM_BIN/rust-lld" /usr/local/opt/llvm/bin/ld.lld
             sudo ln -sf "$LLVM_BIN/rust-lld" /opt/homebrew/opt/llvm/bin/ld.lld
           fi
           RUSTC_BIN=$(command -v rustc || echo "$HOME/.cargo/bin/rustc")
           CARGO_BIN=$(command -v cargo || echo "$HOME/.cargo/bin/cargo")
+          sudo ln -sf "$RUSTC_BIN" "$BREW_PREFIX/bin/rustc"
+          sudo ln -sf "$CARGO_BIN" "$BREW_PREFIX/bin/cargo"
           sudo ln -sf "$RUSTC_BIN" /usr/local/bin/rustc
           sudo ln -sf "$CARGO_BIN" /usr/local/bin/cargo
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           echo "$LLVM_BIN" >> "$GITHUB_PATH"
-          echo "LLD=/usr/local/bin/ld.lld" >> "$GITHUB_ENV"
+          echo "LLD=$BREW_PREFIX/bin/ld.lld" >> "$GITHUB_ENV"
 
           # Prebuilt ipsw binary from blacktop/ipsw releases (2 seconds)
           if ! command -v ipsw >/dev/null 2>&1; then
@@ -95,30 +104,35 @@ jobs:
             [ "$ARCH" = "arm64" ] && IPSW_ARCH="arm64" || IPSW_ARCH="x86_64"
             IPSW_URL=$(curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" https://api.github.com/repos/blacktop/ipsw/releases/latest | python3 -c "import sys,json; d=json.load(sys.stdin); print([a['browser_download_url'] for a in d['assets'] if a['name'].startswith('ipsw_') and 'macOS_${IPSW_ARCH}.tar.gz' in a['name']][0])")
             echo "Downloading ipsw from $IPSW_URL"
-            curl -sL "$IPSW_URL" | sudo tar -xz -C /usr/local/bin ipsw
+            curl -sL "$IPSW_URL" | sudo tar -xz -C "$BREW_PREFIX/bin" ipsw
           fi
 
-          # Prebuilt glslangValidator & spirv-val via LunarG Vulkan SDK (zero C++ source compile!)
+          # Prebuilt glslangValidator & spirv-val via LunarG Vulkan SDK when the macOS package is usable.
           if ! command -v glslangValidator >/dev/null 2>&1 || ! command -v spirv-val >/dev/null 2>&1; then
-            if [ "$(uname -m)" = "x86_64" ]; then
-              VK_VER=$(curl -sL https://vulkan.lunarg.com/sdk/latest/mac.txt | tr -d '[:space:]')
+            VK_VER=$(curl -sL https://vulkan.lunarg.com/sdk/latest/mac.txt | tr -d '[:space:]' || true)
+            if [ -n "$VK_VER" ]; then
               echo "Installing prebuilt Vulkan SDK $VK_VER for glslangValidator & spirv-val..."
-              curl -sL "https://sdk.lunarg.com/sdk/download/${VK_VER}/mac/vulkansdk-macos-${VK_VER}.zip" -o /tmp/vulkansdk.zip
-              unzip -q /tmp/vulkansdk.zip -d /tmp/vk_extract
-              VK_APP=$(find /tmp/vk_extract -maxdepth 2 -name "*.app" | head -n1)
-              VK_BIN=$(find "$VK_APP/Contents/MacOS" -maxdepth 1 -type f -perm +111 | head -n1)
-              "$VK_BIN" --root "$HOME/VulkanSDK" --accept-licenses --default-answer --confirm-command install com.lunarg.vulkan.core
-              rm -rf /tmp/vulkansdk.zip /tmp/vk_extract
-              for tool in glslangValidator spirv-val; do
-                FOUND=$(find "$HOME/VulkanSDK" -name "$tool" \( -type f -o -type l \) | head -n1)
-                if [ -n "$FOUND" ]; then
-                  sudo ln -sf "$FOUND" "/usr/local/bin/$tool"
+              if curl -fsSL "https://sdk.lunarg.com/sdk/download/${VK_VER}/mac/vulkansdk-macos-${VK_VER}.zip" -o /tmp/vulkansdk.zip; then
+                unzip -q /tmp/vulkansdk.zip -d /tmp/vk_extract
+                VK_APP=$(find /tmp/vk_extract -maxdepth 2 -name "*.app" | head -n1)
+                VK_BIN=$(find "$VK_APP/Contents/MacOS" -maxdepth 1 -type f -perm +111 | head -n1)
+                if [ -n "$VK_BIN" ]; then
+                  "$VK_BIN" --root "$HOME/VulkanSDK" --accept-licenses --default-answer --confirm-command install com.lunarg.vulkan.core || true
                 fi
-              done
-              if ! command -v glslangValidator >/dev/null 2>&1; then
-                GLSL_BIN=$(find "$HOME/VulkanSDK" -name "glslang" \( -type f -o -type l \) | head -n1)
-                if [ -n "$GLSL_BIN" ]; then
-                  sudo ln -sf "$GLSL_BIN" /usr/local/bin/glslangValidator
+                rm -rf /tmp/vulkansdk.zip /tmp/vk_extract
+                for tool in glslangValidator spirv-val; do
+                  FOUND=$(find "$HOME/VulkanSDK" -name "$tool" \( -type f -o -type l \) | head -n1)
+                  if [ -n "$FOUND" ]; then
+                    sudo ln -sf "$FOUND" "$BREW_PREFIX/bin/$tool"
+                    sudo ln -sf "$FOUND" "/usr/local/bin/$tool"
+                  fi
+                done
+                if ! command -v glslangValidator >/dev/null 2>&1; then
+                  GLSL_BIN=$(find "$HOME/VulkanSDK" -name "glslang" \( -type f -o -type l \) | head -n1)
+                  if [ -n "$GLSL_BIN" ]; then
+                    sudo ln -sf "$GLSL_BIN" "$BREW_PREFIX/bin/glslangValidator"
+                    sudo ln -sf "$GLSL_BIN" /usr/local/bin/glslangValidator
+                  fi
                 fi
               fi
             fi
@@ -131,12 +145,15 @@ jobs:
             mkdir -p /tmp/glslang_pkg
             curl -sL "$GLSL_URL" | tar -xz -C /tmp/glslang_pkg
             FOUND_GLSL=$(find /tmp/glslang_pkg -name "glslangValidator" -o -name "glslang" | head -n1)
+            sudo cp -L "$FOUND_GLSL" "$BREW_PREFIX/bin/glslangValidator"
+            sudo chmod +x "$BREW_PREFIX/bin/glslangValidator"
             sudo cp -L "$FOUND_GLSL" /usr/local/bin/glslangValidator
             sudo chmod +x /usr/local/bin/glslangValidator
             rm -rf /tmp/glslang_pkg
           fi
 
-          # Only brew-install lightweight tools that are genuinely missing (never touch cmake/llvm/lld!)
+          # Only brew-install lightweight tools that are genuinely missing (never touch cmake/llvm/lld
+          # unless TurnipMetal needs a tool the rust llvm-tools set does not provide).
           MISSING=()
           command -v dtc >/dev/null 2>&1 || MISSING+=(dtc)
           command -v ninja >/dev/null 2>&1 || MISSING+=(ninja)
@@ -144,9 +161,30 @@ jobs:
           command -v 7z >/dev/null 2>&1 || command -v 7zz >/dev/null 2>&1 || MISSING+=(p7zip)
           command -v glslangValidator >/dev/null 2>&1 || MISSING+=(glslang)
           command -v spirv-val >/dev/null 2>&1 || MISSING+=(spirv-tools)
+          command -v cmake >/dev/null 2>&1 || MISSING+=(cmake)
+          command -v pkg-config >/dev/null 2>&1 || command -v pkgconf >/dev/null 2>&1 || MISSING+=(pkgconf)
+          command -v shaderc >/dev/null 2>&1 || command -v glslc >/dev/null 2>&1 || MISSING+=(shaderc)
+          command -v zstd >/dev/null 2>&1 || MISSING+=(zstd)
+          command -v nasm >/dev/null 2>&1 || MISSING+=(nasm)
+          command -v unifdef >/dev/null 2>&1 || MISSING+=(unifdef)
+          command -v meson >/dev/null 2>&1 || MISSING+=(meson)
+          command -v flex >/dev/null 2>&1 || MISSING+=(flex)
+          command -v llvm-ar >/dev/null 2>&1 || MISSING+=(llvm)
+          command -v llvm-nm >/dev/null 2>&1 || MISSING+=(llvm)
           BISON_VER=$(bison --version 2>/dev/null | head -1 | sed -nE 's/.* ([0-9]+\.[0-9]+).*/\1/p')
           if [ -z "$BISON_VER" ] || [ "$(printf '%s\n3.7\n' "$BISON_VER" | sort -V | head -1)" != "3.7" ]; then
             MISSING+=(bison)
+          fi
+          if [ "${#MISSING[@]}" -gt 0 ]; then
+            UNIQ=()
+            for pkg in "${MISSING[@]}"; do
+              skip=0
+              for seen in "${UNIQ[@]+"${UNIQ[@]}"}"; do
+                [ "$seen" = "$pkg" ] && skip=1 && break
+              done
+              [ "$skip" = 0 ] && UNIQ+=("$pkg")
+            done
+            MISSING=("${UNIQ[@]}")
           fi
           echo "Missing brew packages: ${MISSING[*]:-none}"
           if [ "${#MISSING[@]}" -gt 0 ]; then
@@ -154,6 +192,13 @@ jobs:
           fi
           if [ -d /usr/local/opt/bison/bin ]; then echo "/usr/local/opt/bison/bin" >> "$GITHUB_PATH"; fi
           if [ -d /opt/homebrew/opt/bison/bin ]; then echo "/opt/homebrew/opt/bison/bin" >> "$GITHUB_PATH"; fi
+          if [ -d "$BREW_PREFIX/opt/bison/bin" ]; then echo "$BREW_PREFIX/opt/bison/bin" >> "$GITHUB_PATH"; fi
+          if [ -d /usr/local/opt/llvm/bin ]; then echo "/usr/local/opt/llvm/bin" >> "$GITHUB_PATH"; fi
+          if [ -d /opt/homebrew/opt/llvm/bin ]; then echo "/opt/homebrew/opt/llvm/bin" >> "$GITHUB_PATH"; fi
+          python3 -m pip install --upgrade mako PyYAML packaging
+          echo "post-install arch=$(uname -m) brew=$BREW_PREFIX"
+          command -v glslangValidator; command -v spirv-val; command -v llvm-objcopy; command -v ld.lld
+          command -v meson; command -v ninja; command -v cmake; command -v llvm-ar; command -v llvm-nm
 
       - name: Stage WCN6855 Wi-Fi & QCA6490 Bluetooth stack
         if: ${{ inputs.with_wireless }}
@@ -223,9 +268,19 @@ jobs:
           print(f'Injected private ADT identity (serial_len={len(serial)}, mlb_len={len(mlb)})')
           PY
 
+      - name: Build TurnipMetal.bundle
+        run: |
+          source ./env.sh
+          df -h /
+          python3 scripts/build-turnip-metal.py "$PWD/migration/build/turnip-metal" --jobs "$(sysctl -n hw.ncpu)"
+          test -f migration/build/turnip-metal/TurnipMetal.bundle/Contents/MacOS/TurnipMetal
+          test -f migration/build/turnip-metal/TurnipMetal.bundle/Contents/Resources/libAdrenoCompiler.dylib
+          df -h /
+
       - name: Build all mac001 images (kernel, NativeMetal, HFS root, shim-boot)
         env:
           MAC001_UCID: ${{ secrets.MAC001_UCID }}
+          LIUQIN_TURNIP_METAL: ${{ github.workspace }}/migration/build/turnip-metal/TurnipMetal.bundle
         run: |
           source ./env.sh
           SKIP_HFS_ROOT=${{ inputs.skip_hfs_root && '1' || '0' }} bash scripts/build-all-mac001.sh

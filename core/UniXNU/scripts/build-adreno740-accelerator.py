@@ -6,6 +6,7 @@ original constructor, destructor and metaclass addresses from build/gpu-analysis
 import hashlib
 import json
 import os
+import shutil
 from pathlib import Path
 import struct
 import subprocess
@@ -121,9 +122,25 @@ else:
     asm.write_text(''.join(f'.globl {n}\n.set {n}, {a:#x}\n' for n, a in sorted(bindings.items()) if n in undefined))
 run(['xcrun', 'clang', '-target', TRIPLE, '-isysroot', sdk, '-c', asm, '-o', OUT / 'original-bindings.o'])
 
-llvm = Path(run(['brew', '--prefix', 'llvm'], text=True).strip()) / 'bin'
+def llvm_objcopy():
+    found = shutil.which('llvm-objcopy')
+    if found:
+        return Path(found)
+    for candidate in (Path('/opt/homebrew/opt/llvm/bin/llvm-objcopy'),
+                      Path('/usr/local/opt/llvm/bin/llvm-objcopy')):
+        if candidate.is_file():
+            return candidate
+    try:
+        prefix = run(['brew', '--prefix', 'llvm'], text=True).strip()
+        candidate = Path(prefix) / 'bin/llvm-objcopy'
+        if candidate.is_file():
+            return candidate
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        pass
+    sys.exit('llvm-objcopy not found (PATH, Homebrew llvm, or rust llvm-tools)')
+
 late = OUT / 'NativeAdrenoAccelerator.late.o'
-run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
+run([llvm_objcopy(), '--remove-section=__DATA,__mod_init_func',
      '--globalize-symbol=__GLOBAL__sub_I_NativeAdrenoAccelerator.cpp', obj, late])
 
 
