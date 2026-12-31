@@ -38,6 +38,26 @@ if [ -z "$RUST_LLVM" ] && command -v rustc >/dev/null 2>&1; then
   fi
   unset _rust_sysroot _rust_host
 fi
+if [ -z "$RUST_LLVM" ] && command -v rustup >/dev/null 2>&1; then
+  for _tc in stable 1.98.0; do
+    _rust_sysroot="$(rustup run "$_tc" rustc --print sysroot 2>/dev/null || true)"
+    _rust_host="$(rustup run "$_tc" rustc -vV 2>/dev/null | awk '/^host:/{print $2}')"
+    if [ -n "$_rust_sysroot" ] && [ -n "$_rust_host" ] && [ -x "$_rust_sysroot/lib/rustlib/$_rust_host/bin/llvm-objcopy" ]; then
+      RUST_LLVM="$_rust_sysroot/lib/rustlib/$_rust_host/bin"
+      break
+    fi
+  done
+  unset _tc _rust_sysroot _rust_host
+fi
+if [ -z "$RUST_LLVM" ]; then
+  for _cand in "$HOME"/.rustup/toolchains/*/lib/rustlib/*/bin; do
+    if [ -x "$_cand/llvm-objcopy" ]; then
+      RUST_LLVM="$_cand"
+      break
+    fi
+  done
+  unset _cand
+fi
 [ -n "$RUST_LLVM" ] && export RUST_LLVM
 
 # Tool search path: repo helper tools, Rust LLVM tools, Cargo, Homebrew (Intel/Apple Silicon),

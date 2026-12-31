@@ -89,9 +89,43 @@ jobs:
           }
 
           pip_install() {
-            python3 -m pip install --upgrade "$@" \
-              || python3 -m pip install --user --upgrade "$@" \
-              || python3 -m pip install --break-system-packages --upgrade "$@"
+            # Homebrew Python is PEP 668 externally managed. Use a venv on purpose.
+            local venv="$HOME/.mac001-ci-venv"
+            if [ ! -x "$venv/bin/python" ]; then
+              python3 -m venv "$venv"
+            fi
+            "$venv/bin/python" -m pip install --upgrade pip
+            "$venv/bin/python" -m pip install --upgrade "$@"
+            echo "$venv/bin" >> "$GITHUB_PATH"
+            export PATH="$venv/bin:$PATH"
+            local tool
+            for tool in meson ninja cmake; do
+              if [ -x "$venv/bin/$tool" ]; then
+                link_tool "$venv/bin/$tool" "$tool"
+              fi
+            done
+          }
+
+          find_rust_llvm_bin() {
+            local tc sysroot host cand
+            for tc in stable 1.98.0; do
+              sysroot=$(rustup run "$tc" rustc --print sysroot 2>/dev/null || true)
+              host=$(rustup run "$tc" rustc -vV 2>/dev/null | awk '/^host:/{print $2}')
+              if [ -n "$sysroot" ] && [ -n "$host" ]; then
+                cand="$sysroot/lib/rustlib/$host/bin"
+                if [ -x "$cand/llvm-objcopy" ] && [ -x "$cand/llvm-ar" ] && [ -x "$cand/llvm-nm" ]; then
+                  echo "$cand"
+                  return 0
+                fi
+              fi
+            done
+            for cand in "$HOME"/.rustup/toolchains/*/lib/rustlib/*/bin; do
+              if [ -x "$cand/llvm-objcopy" ] && [ -x "$cand/llvm-ar" ] && [ -x "$cand/llvm-nm" ]; then
+                echo "$cand"
+                return 0
+              fi
+            done
+            return 1
           }
 
           brew_bottle() {
@@ -109,29 +143,45 @@ jobs:
           }
 
           # Prebuilt meson/ninja/cmake wheels. Homebrew meson pulls python@3.x, which has no Intel macOS bottle.
-          PY_SCRIPTS=$(python3 -c 'import sysconfig; print(sysconfig.get_path("scripts"))')
-          USER_SCRIPTS=$(python3 -c 'import site; print(site.getuserbase() + "/bin")')
-          echo "$PY_SCRIPTS" >> "$GITHUB_PATH"
-          echo "$USER_SCRIPTS" >> "$GITHUB_PATH"
-          export PATH="$USER_SCRIPTS:$PY_SCRIPTS:$PATH"
           PIP_PKGS=(mako PyYAML packaging)
           command -v meson >/dev/null 2>&1 || PIP_PKGS+=(meson)
           command -v ninja >/dev/null 2>&1 || PIP_PKGS+=(ninja)
           command -v cmake >/dev/null 2>&1 || PIP_PKGS+=(cmake)
-          echo "pip install: ${PIP_PKGS[*]}"
+          echo "pip venv install: ${PIP_PKGS[*]}"
           pip_install "${PIP_PKGS[@]}"
           hash -r
+          command -v meson
+          meson --version
 
           # rustup llvm-tools-preview supplies llvm-objcopy, llvm-ar, llvm-nm and ld.lld.
+          # Query rustup toolchains directly: Homebrew rustc is not the rustup proxy on these images.
           if ! command -v rustup >/dev/null 2>&1; then
             curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
-            export PATH="$HOME/.cargo/bin:$PATH"
           fi
-          rustup component add llvm-tools-preview rust-src
-          rustup toolchain install 1.98.0 --profile minimal --component rust-src
-          SYSROOT=$(rustc --print sysroot)
-          LLVM_BIN=$(dirname "$(find "$SYSROOT" -name llvm-objcopy -type f | head -n1)")
-          echo "Rust LLVM bin: $LLVM_BIN"
+          export PATH="$HOME/.cargo/bin:$PATH"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          echo "rustup=$(command -v rustup) rustc=$(command -v rustc)"
+          rustup show || true
+          rustup toolchain install stable --profile minimal
+          rustup component add --toolchain stable llvm-tools-preview rust-src
+          rustup toolchain install 1.98.0 --profile minimal --component rust-src --component llvm-tools-preview
+          LLVM_BIN=$(find_rust_llvm_bin || true)
+          echo "Rust LLVM bin: ${LLVM_BIN:-missing}"
+          if [ -z "${LLVM_BIN:-}" ] || [ ! -x "$LLVM_BIN/llvm-objcopy" ]; then
+            for keg in llvm@22 llvm@20 llvm; do
+              keg_bin="$(brew --prefix "$keg" 2>/dev/null)/bin"
+              if [ -x "$keg_bin/llvm-objcopy" ] && [ -x "$keg_bin/llvm-ar" ] && [ -x "$keg_bin/llvm-nm" ]; then
+                LLVM_BIN="$keg_bin"
+                echo "Using already-installed Homebrew keg LLVM tools: $LLVM_BIN"
+                break
+              fi
+            done
+          fi
+          if [ -z "${LLVM_BIN:-}" ] || [ ! -x "$LLVM_BIN/llvm-objcopy" ]; then
+            echo "::error::llvm-objcopy not found in rustup llvm-tools or existing Homebrew llvm kegs; refusing to brew install llvm"
+            ls -la "$HOME/.rustup/toolchains" 2>/dev/null || true
+            exit 1
+          fi
           sudo mkdir -p "$BREW_PREFIX/bin" /usr/local/bin /usr/local/opt/llvm/bin /opt/homebrew/opt/llvm/bin
           for f in "$LLVM_BIN"/llvm-*; do
             [ -x "$f" ] || continue
@@ -146,15 +196,12 @@ jobs:
             sudo ln -sf "$LLVM_BIN/rust-lld" /usr/local/bin/ld.lld
             sudo ln -sf "$LLVM_BIN/rust-lld" /usr/local/opt/llvm/bin/ld.lld
             sudo ln -sf "$LLVM_BIN/rust-lld" /opt/homebrew/opt/llvm/bin/ld.lld
+          elif [ -x "$LLVM_BIN/lld" ]; then
+            sudo ln -sf "$LLVM_BIN/lld" "$BREW_PREFIX/bin/ld.lld"
+            sudo ln -sf "$LLVM_BIN/lld" /usr/local/bin/ld.lld
           fi
-          RUSTC_BIN=$(command -v rustc || echo "$HOME/.cargo/bin/rustc")
-          CARGO_BIN=$(command -v cargo || echo "$HOME/.cargo/bin/cargo")
-          sudo ln -sf "$RUSTC_BIN" "$BREW_PREFIX/bin/rustc"
-          sudo ln -sf "$CARGO_BIN" "$BREW_PREFIX/bin/cargo"
-          sudo ln -sf "$RUSTC_BIN" /usr/local/bin/rustc
-          sudo ln -sf "$CARGO_BIN" /usr/local/bin/cargo
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           echo "$LLVM_BIN" >> "$GITHUB_PATH"
+          export PATH="$LLVM_BIN:$PATH"
           echo "LLD=$BREW_PREFIX/bin/ld.lld" >> "$GITHUB_ENV"
           hash -r
           for t in llvm-objcopy llvm-ar llvm-nm ld.lld; do
@@ -162,6 +209,7 @@ jobs:
               echo "::error::$t is missing after linking rustup llvm-tools; refusing to brew install llvm"
               exit 1
             fi
+            echo "HAVE $t -> $(command -v "$t")"
           done
 
           # Prebuilt ipsw binary from blacktop/ipsw releases (2 seconds)
@@ -171,7 +219,18 @@ jobs:
             IPSW_URL=$(curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" https://api.github.com/repos/blacktop/ipsw/releases/latest | python3 -c "import sys,json; d=json.load(sys.stdin); print([a['browser_download_url'] for a in d['assets'] if a['name'].startswith('ipsw_') and 'macOS_${IPSW_ARCH}.tar.gz' in a['name']][0])")
             echo "Downloading ipsw from $IPSW_URL"
             curl -sL "$IPSW_URL" | sudo tar -xz -C "$BREW_PREFIX/bin" ipsw
+            if [ ! -x "$BREW_PREFIX/bin/ipsw" ]; then
+              FOUND_IPSW=$(find "$BREW_PREFIX/bin" /tmp -name ipsw -type f | head -n1 || true)
+              if [ -n "$FOUND_IPSW" ]; then
+                sudo cp -L "$FOUND_IPSW" "$BREW_PREFIX/bin/ipsw"
+                sudo chmod +x "$BREW_PREFIX/bin/ipsw"
+              fi
+            fi
+            sudo ln -sf "$BREW_PREFIX/bin/ipsw" /usr/local/bin/ipsw
           fi
+          hash -r
+          command -v ipsw
+          ipsw --version || true
 
           # LunarG Vulkan SDK is a universal macOS prebuilt and includes glslangValidator, spirv-val and glslc.
           if ! command -v glslangValidator >/dev/null 2>&1 || ! command -v spirv-val >/dev/null 2>&1 || ! command -v glslc >/dev/null 2>&1; then
@@ -187,8 +246,12 @@ jobs:
                 fi
                 rm -rf /tmp/vulkansdk.zip /tmp/vk_extract
                 for tool in glslangValidator spirv-val glslc; do
-                  FOUND=$(find "$HOME/VulkanSDK" -name "$tool" \( -type f -o -type l \) | head -n1)
+                  FOUND=$(find "$HOME/VulkanSDK" -path "*/macOS/bin/$tool" \( -type f -o -type l \) | head -n1 || true)
+                  if [ -z "$FOUND" ]; then
+                    FOUND=$(find "$HOME/VulkanSDK" -name "$tool" \( -type f -o -type l \) | head -n1 || true)
+                  fi
                   if [ -n "$FOUND" ]; then
+                    echo "Vulkan SDK $tool -> $FOUND"
                     link_tool "$FOUND" "$tool"
                   fi
                 done
@@ -216,6 +279,17 @@ jobs:
             rm -rf /tmp/glslang_pkg
           fi
           hash -r
+          for t in glslangValidator spirv-val glslc; do
+            if command -v "$t" >/dev/null 2>&1; then
+              echo "HAVE $t -> $(command -v "$t")"
+            else
+              echo "MISS $t"
+            fi
+          done
+          if ! command -v glslangValidator >/dev/null 2>&1 || ! command -v spirv-val >/dev/null 2>&1; then
+            echo "::error::glslangValidator or spirv-val is still missing after the Vulkan SDK / Khronos prebuilt install"
+            exit 1
+          fi
 
           # Remaining host tools: bottle-only Homebrew. Never request cmake/llvm/meson/ninja/shaderc/glslang/spirv-tools.
           MISSING=()
@@ -239,6 +313,18 @@ jobs:
                 BOTTLE_FAILED+=("$pkg")
               fi
             done
+          fi
+
+          # nasm has a leftover Intel bottle on some formulae; if brew cannot pour it, use the official source tarball.
+          if ! command -v nasm >/dev/null 2>&1; then
+            echo "Building nasm from the official source tarball"
+            NASM_VER=2.16.03
+            curl -fsSL "https://www.nasm.us/pub/nasm/releasebuilds/${NASM_VER}/nasm-${NASM_VER}.tar.xz" -o /tmp/nasm.tar.xz
+            rm -rf /tmp/nasm-src
+            mkdir -p /tmp/nasm-src
+            tar -xJf /tmp/nasm.tar.xz -C /tmp/nasm-src --strip-components=1
+            ( cd /tmp/nasm-src && ./configure --prefix="$BREW_PREFIX" && make -j"$(sysctl -n hw.ncpu)" && sudo make install )
+            rm -rf /tmp/nasm.tar.xz /tmp/nasm-src
           fi
 
           # mtools currently has no Intel macOS bottle. Yesterday's Intel runner built 4.0.50 from source in ~1 min.
@@ -299,7 +385,7 @@ jobs:
           if [ -d /opt/homebrew/opt/llvm/bin ]; then echo "/opt/homebrew/opt/llvm/bin" >> "$GITHUB_PATH"; fi
           hash -r
           echo "post-install arch=$(uname -m) brew=$BREW_PREFIX"
-          for t in glslangValidator spirv-val llvm-objcopy ld.lld meson ninja cmake llvm-ar llvm-nm dtc mtools bison flex; do
+          for t in glslangValidator spirv-val llvm-objcopy ld.lld meson ninja cmake llvm-ar llvm-nm dtc mtools bison flex nasm ipsw; do
             command -v "$t"
           done
           if ! command -v glslangValidator >/dev/null 2>&1 || ! command -v spirv-val >/dev/null 2>&1; then
