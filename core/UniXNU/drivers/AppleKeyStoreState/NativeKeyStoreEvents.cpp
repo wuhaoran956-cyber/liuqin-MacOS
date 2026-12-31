@@ -17,9 +17,14 @@
 //   11       aks_unwrap_key                        scalars in: bag, class; struct in: blob; struct out: key
 //   23       aks_get_bag_uuid                      scalar in: bag; struct out: 16 bytes derived from the identity
 //   40       aks_generation                        scalars in: bag, operation; scalar out: generation 0
+//   74-78, 84, 85  aks_fv_*                        the account's SecureToken, see NativeKeyStoreSecureToken.h
 //   160      aks_enable_cache_flow                 succeeds, no outputs
 #include <IOKit/IOService.h>
 #include <IOKit/IOUserClient.h>
+#if defined(KERNEL) && !defined(NATIVE_AKS_HOST_TEST)
+#include "NativeKeyStoreSecureToken.h"
+#define NATIVE_AKS_SECURETOKEN 1
+#endif
 extern "C" void native_keyevents_open_refused(void);
 extern "C" bool native_aks_state_enabled(void);
 extern "C" uint32_t native_aks_lock_state(void);
@@ -228,6 +233,11 @@ extern "C" size_t native_aks_encode_state(uint8_t *out, size_t capacity, uint32_
 
 class AppleKeyStoreUserClient final : public IOUserClient {
     OSDeclareDefaultStructors(AppleKeyStoreUserClient)
+#ifdef NATIVE_AKS_SECURETOKEN
+    uint32_t fSecureTokenCaps;
+public:
+    void setSecureTokenCaps(uint32_t caps) { fSecureTokenCaps = caps; }
+#endif
 public:
     IOReturn clientClose() override { terminate(); return kIOReturnSuccess; }
     IOReturn externalMethod(uint32_t selector, IOExternalMethodArguments *args, IOExternalMethodDispatch *,
@@ -269,6 +279,11 @@ public:
             args->scalarOutput[0] = 0;
             rc = kIOReturnSuccess;
             break;
+#ifdef NATIVE_AKS_SECURETOKEN
+        case 74: case 75: case 76: case 77: case 78: case 84: case 85:
+            rc = unixnu::aks_securetoken::call(selector, args, fSecureTokenCaps);
+            break;
+#endif
         default: break;
         }
         native_aks_call(selector, (int32_t)rc);
@@ -287,6 +302,9 @@ class AppleKeyStore final : public IOService {
         if (!client->initWithTask(task, security, type, properties) || !client->attach(this)) {
             client->release(); return kIOReturnError;
         }
+#ifdef NATIVE_AKS_SECURETOKEN
+        client->setSecureTokenCaps(unixnu::aks_securetoken::capabilities(task, security));
+#endif
         if (!client->start(this)) { client->detach(this); client->release(); return kIOReturnError; }
         native_aks_opened();
         *out = client;

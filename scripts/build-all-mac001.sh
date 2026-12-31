@@ -25,6 +25,19 @@ if [ ! -f "$SEED" ]; then
     exit 1
 fi
 
+# The vendored AppleKeyStoreState driver rejects SecureToken selectors unless this patch is present.
+# mac001 compiles core/UniXNU directly. That directory is not its own git checkout, so apply with patch(1).
+AKS_DIR="$CORE/drivers/AppleKeyStoreState"
+AKS_PATCH="$ROOT/patches/applekeystorestate/0001-securetoken.patch"
+if [ -f "$AKS_PATCH" ]; then
+    if patch -d "$AKS_DIR" -p1 --dry-run --forward --silent < "$AKS_PATCH" >/dev/null 2>&1; then
+        patch -d "$AKS_DIR" -p1 --forward --silent < "$AKS_PATCH"
+    elif ! grep -q NATIVE_AKS_SECURETOKEN "$AKS_DIR/NativeKeyStoreEvents.cpp" || [ ! -f "$AKS_DIR/NativeKeyStoreSecureToken.h" ]; then
+        echo "error: AppleKeyStoreState SecureToken patch does not apply cleanly: $AKS_PATCH" >&2
+        exit 1
+    fi
+fi
+
 # First-time tree / IPSW extraction. Safe to repeat: unixnu reuses caches.
 if [ ! -d "$TREE" ]; then
     ( cd "$CORE"
