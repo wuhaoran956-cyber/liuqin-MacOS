@@ -31,6 +31,8 @@
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
 #include <IOKit/IOMessage.h>
 #include <IOKit/pwr_mgt/RootDomain.h>
+#include <libkern/c++/OSBoolean.h>
+#include "TouchActivity.h"
 #endif
 
 // [0] stage (1 mapped, 2 engines ready, 3 published, 4 published as AppleARMBacklight, negative: the step that failed), [1] brightness requests, [2] last level written,
@@ -46,6 +48,7 @@ extern "C" int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint3
 // The frames the display shows (GopFramebuffer NativeLegacyDisplay.cpp): [7] copies, [9] flips, [10] latches.
 extern "C" volatile uint32_t native_legacy_swapstat[16] __attribute__((weak_import));
 extern "C" void sheng_touch_display(bool lit) __attribute__((weak_import));
+extern "C" void sheng_touch_resume(void) __attribute__((weak_import));
 
 namespace {
 // Xiaomi Pad 6 Pro (liuqin, SM8475): single Kinetic KTZ8866 at I2C 0x11 on i2c1@984000 (QUPv3 wrap0 SE1, GIC_SPI 602).
@@ -354,9 +357,25 @@ class ShengBacklight : public IOService {
     // dark until the display shows frames again (wakeFired). Returning at once with the notification's returnValue left 0 acknowledges
     // it; the timers carry the change, so this never waits.
     static IOReturn sleepWake(void *, void *, UInt32 message, IOService *, void *, vm_size_t) {
+        // The PM root posts this general-interest message after publishing IOPMUserIsActive
+        // (IOPMPrivate.h). A display-only wake need not change the requested brightness.
+        static unsigned inactive;
+        if (message == iokit_family_msg(sub_iokit_powermanagement, 0x400)) {
+            IOPMrootDomain *root = IOService::getPMRootDomain();
+            OSObject *value = root ? root->copyProperty("IOPMUserIsActive") : nullptr;
+            const int active = value == kOSBooleanTrue ? 1 : value == kOSBooleanFalse ? 0 : -1;
+            if (value) value->release();
+            const bool resume = mac001_touch_active(&inactive, active, __atomic_load_n(&gSystemAsleep, __ATOMIC_ACQUIRE) != 0);
+            IOLog("lqfix activity=%d touch-request=%u\n", active, (unsigned)resume);
+            // No SPI or waits on the PM workloop. TouchProbe coalesces this with backlight
+            // notifications and suppresses the reload while dark or the folio is closed.
+            if (resume && sheng_touch_resume) sheng_touch_resume();
+            return kIOReturnSuccess;
+        }
         if (message != kIOMessageSystemWillSleep && message != kIOMessageSystemHasPoweredOn) return kIOReturnSuccess;
         if (message == kIOMessageSystemWillSleep) {
             __atomic_store_n(&gWaking, 0u, __ATOMIC_RELEASE);
+            __atomic_store_n(&inactive, 0u, __ATOMIC_RELEASE);
             __atomic_store_n(&gSystemAsleep, 1u, __ATOMIC_RELEASE);
             IOLog("sheng backlight: system going to sleep, panel dark\n");
             if (IOTimerEventSource *timer = gLidTimer) timer->setTimeoutUS(1);
