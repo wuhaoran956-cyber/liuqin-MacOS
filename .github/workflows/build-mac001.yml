@@ -1,4 +1,4 @@
-name: Build liuqin macOS 27.3 (mac001)
+name: Build liuqin macOS 27.3 (mac001) - run 73 update only
 
 on:
   workflow_dispatch:
@@ -6,7 +6,7 @@ on:
       runner:
         description: "macOS runner (macos-26 is Apple Silicon / arm64; macos-26-intel is Intel)"
         required: false
-        default: "macos-26"
+        default: "macos-26-intel"
         type: choice
         options:
           - macos-26
@@ -15,16 +15,21 @@ on:
       with_wireless:
         description: "Build WCN6855 Wi-Fi + QCA6490 Bluetooth (requires WCN_FW_DEPLOY_KEY)"
         required: false
-        default: false
+        default: true
         type: boolean
       skip_hfs_root:
         description: "Skip 16 GiB HFS root image build & upload (fast boot-only update)"
         required: false
-        default: false
+        default: true
         type: boolean
+      recipient_der:
+        description: "Base64 DER public certificate for the encrypted update (never supply a private key)"
+        required: true
+        type: string
 
 permissions:
   contents: read
+  actions: read
 
 env:
   HOMEBREW_NO_AUTO_UPDATE: 1
@@ -35,11 +40,38 @@ env:
 
 jobs:
   build:
-    runs-on: ${{ inputs.runner || 'macos-26' }}
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
     timeout-minutes: 360
     steps:
       - name: Checkout liuqin-MacOS
         uses: actions/checkout@v4
+
+      - name: Require a wireless boot-only update and test encrypted delivery
+        env:
+          UPDATE_ONLY: ${{ inputs.with_wireless && inputs.skip_hfs_root }}
+          RECIPIENT_DER: ${{ inputs.recipient_der }}
+        run: |
+          set -euo pipefail
+          test "$UPDATE_ONLY" = true || { echo 'Wireless and skip_hfs_root must both be enabled'; exit 1; }
+          crypto="$(brew --prefix openssl@3)/bin/openssl"
+          python3 -c 'import base64,os,sys; sys.stdout.buffer.write(base64.b64decode(os.environ["RECIPIENT_DER"],validate=True))' \
+            | "$crypto" x509 -inform DER -out "$RUNNER_TEMP/recipient.pem"
+          "$crypto" x509 -in "$RUNNER_TEMP/recipient.pem" -noout -checkend 0
+          printf probe | "$crypto" cms -encrypt -binary -aes-256-gcm -outform DER \
+            -recip "$RUNNER_TEMP/recipient.pem" -keyopt rsa_padding_mode:oaep -out /dev/null
+
+      - name: Download original run 73 artifact without unpacking init
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18360559453/zip" > "$RUNNER_TEMP/base73.zip"
+
+      - name: Test reference and update policy before building
+        run: |
+          set -euo pipefail
+          python3 -c 'import tomllib'
+          python3 scripts/test-mac001-update.py "$RUNNER_TEMP/base73.zip" -v
 
       - name: Checkout private WCN6855/QCA6490 firmware
         if: ${{ inputs.with_wireless }}
@@ -482,6 +514,17 @@ jobs:
           source ./env.sh
           bash scripts/check-deps-mac001.sh
 
+      - name: Run keyboard, touch recovery and DHCP host tests
+        run: |
+          set -euo pipefail
+          cc -std=c11 device/package/tests/touch_recovery_host.c -o "$RUNNER_TEMP/touch_recovery_host"
+          "$RUNNER_TEMP/touch_recovery_host"
+          for src in userland/osk/tests/{osk_policy,touch_keys}.cpp device/package/tests/wifi_lease_host.cpp; do
+            exe="$RUNNER_TEMP/$(basename "$src" .cpp)"
+            c++ -std=c++17 "$src" -o "$exe"
+            "$exe"
+          done
+
       - name: Fetch UniXNU feeds, IPSW 26C5035r & build tree
         run: |
           source ./env.sh
@@ -490,12 +533,6 @@ jobs:
           ./unixnu fetch
           ./unixnu ipsw fetch
           ./unixnu tree
-          df -h /
-
-      - name: Create 14 GiB macOS Data seed
-        run: |
-          source ./env.sh
-          bash scripts/make-data-seed-mac001.sh
           df -h /
 
       - name: Inject private device identity (serial / MLB) into ADT
@@ -508,9 +545,8 @@ jobs:
           from pathlib import Path
           serial = os.environ.get('MAC001_SERIAL', '').strip()
           mlb = os.environ.get('MAC001_MLB', '').strip()
-          if not serial and not mlb:
-              print('No private serial/MLB secrets set; skipping ADT identity injection.')
-              raise SystemExit(0)
+          if not serial or not mlb:
+              raise SystemExit('The run 73 update requires both private board identifiers.')
           p = Path('device/board.toml')
           txt = p.read_text(encoding='utf-8')
           extra = ['\n# Private device identity injected at CI build time (not committed)']
@@ -547,43 +583,29 @@ jobs:
           test -f migration/build/turnip-metal/TurnipMetal.bundle/Contents/Resources/libAdrenoCompiler.dylib
           df -h /
 
-      - name: Build all mac001 images (kernel, NativeMetal, HFS root, shim-boot)
+      - name: Rebuild kernel, runtime and ordinary mac001 update with original Data
         env:
           MAC001_UCID: ${{ secrets.MAC001_UCID }}
           LIUQIN_TURNIP_METAL: ${{ github.workspace }}/migration/build/turnip-metal/TurnipMetal.bundle
         run: |
           source ./env.sh
-          SKIP_HFS_ROOT=${{ inputs.skip_hfs_root && '1' || '0' }} bash scripts/build-all-mac001.sh
-          ls -lh images/ releases/ 2>/dev/null || true
-          df -h /
+          : "${MAC001_UCID:?The run 73 update requires an explicit chip identity}"
+          MAC001_UPDATE_FROM="$RUNNER_TEMP/base73.zip" SKIP_HFS_ROOT=1 bash scripts/build-all-mac001.sh
 
-      - name: Upload shim-boot images
-        if: always()
+      - name: Encrypt the verified ordinary image for its owner
+        run: |
+          set -euo pipefail
+          crypto="$(brew --prefix openssl@3)/bin/openssl"
+          "$crypto" cms -encrypt -binary -aes-256-gcm -outform DER \
+            -in images/shim-boot-liuqin-mac001.img -out "$RUNNER_TEMP/mac001.img.cms" \
+            -recip "$RUNNER_TEMP/recipient.pem" -keyopt rsa_padding_mode:oaep
+
+      - name: Upload encrypted ordinary image only
+        if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: liuqin-mac001-boot
-          path: |
-            images/shim-boot-liuqin-mac001*.img
-          if-no-files-found: warn
-          retention-days: 7
-
-      - name: Upload HFS root image (simg)
-        if: success() && !inputs.skip_hfs_root
-        uses: actions/upload-artifact@v4
-        with:
-          name: liuqin-mac001-hfs-root
-          path: |
-            images/hfs-root-liuqin-mac001.simg
-          if-no-files-found: warn
-          retention-days: 7
-
-      - name: Upload build logs
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: liuqin-mac001-logs
-          path: |
-            logs/
-            core/UniXNU/out/**/logs/
-          if-no-files-found: ignore
+          name: liuqin-mac001-update
+          path: ${{ runner.temp }}/mac001.img.cms
+          if-no-files-found: error
+          compression-level: 0
           retention-days: 7

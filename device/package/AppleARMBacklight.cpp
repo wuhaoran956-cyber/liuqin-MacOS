@@ -31,6 +31,8 @@
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
 #include <IOKit/IOMessage.h>
 #include <IOKit/pwr_mgt/RootDomain.h>
+#include <libkern/c++/OSBoolean.h>
+#include "TouchActivity.h"
 #endif
 
 // [0] stage (1 mapped, 2 engines ready, 3 published, 4 published as AppleARMBacklight, negative: the step that failed), [1] brightness requests, [2] last level written,
@@ -45,6 +47,7 @@ extern "C" {volatile int32_t native_backlight_request[6];}
 extern "C" int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *) __attribute__((weak_import));
 // The frames the display shows (GopFramebuffer NativeLegacyDisplay.cpp): [7] copies, [9] flips, [10] latches.
 extern "C" volatile uint32_t native_legacy_swapstat[16] __attribute__((weak_import));
+extern "C" void sheng_touch_display(bool lit) __attribute__((weak_import));
 extern "C" void sheng_touch_resume(void) __attribute__((weak_import));
 
 namespace {
@@ -307,7 +310,6 @@ class ShengBacklight : public IOService {
                   counted ? "" : " (no frame count)");
             if (self->published) {
                 self->setLevel(self->level);
-                if (sheng_touch_resume) sheng_touch_resume();
             }
             return;
         }
@@ -355,9 +357,25 @@ class ShengBacklight : public IOService {
     // dark until the display shows frames again (wakeFired). Returning at once with the notification's returnValue left 0 acknowledges
     // it; the timers carry the change, so this never waits.
     static IOReturn sleepWake(void *, void *, UInt32 message, IOService *, void *, vm_size_t) {
+        // The PM root posts this general-interest message after publishing IOPMUserIsActive
+        // (IOPMPrivate.h). A display-only wake need not change the requested brightness.
+        static unsigned inactive;
+        if (message == iokit_family_msg(sub_iokit_powermanagement, 0x400)) {
+            IOPMrootDomain *root = IOService::getPMRootDomain();
+            OSObject *value = root ? root->copyProperty("IOPMUserIsActive") : nullptr;
+            const int active = value == kOSBooleanTrue ? 1 : value == kOSBooleanFalse ? 0 : -1;
+            if (value) value->release();
+            const bool resume = mac001_touch_active(&inactive, active, __atomic_load_n(&gSystemAsleep, __ATOMIC_ACQUIRE) != 0);
+            IOLog("lqfix activity=%d touch-request=%u\n", active, (unsigned)resume);
+            // No SPI or waits on the PM workloop. TouchProbe coalesces this with backlight
+            // notifications and suppresses the reload while dark or the folio is closed.
+            if (resume && sheng_touch_resume) sheng_touch_resume();
+            return kIOReturnSuccess;
+        }
         if (message != kIOMessageSystemWillSleep && message != kIOMessageSystemHasPoweredOn) return kIOReturnSuccess;
         if (message == kIOMessageSystemWillSleep) {
             __atomic_store_n(&gWaking, 0u, __ATOMIC_RELEASE);
+            __atomic_store_n(&inactive, 0u, __ATOMIC_RELEASE);
             __atomic_store_n(&gSystemAsleep, 1u, __ATOMIC_RELEASE);
             IOLog("sheng backlight: system going to sleep, panel dark\n");
             if (IOTimerEventSource *timer = gLidTimer) timer->setTimeoutUS(1);
@@ -375,14 +393,10 @@ class ShengBacklight : public IOService {
     }
 #endif
     void setLevel(uint32_t value) {
-        const bool wasDark = (level == 0 || target == 0);
+        const bool wasDark = target == 0;
         if (value > 0) {
             lastLitLevel = value;
             darkWatch = false;
-            if (published && wasDark && sheng_touch_resume) {
-                IOLog("liuqin backlight: dark->lit (%u), calling sheng_touch_resume\n", value);
-                sheng_touch_resume();
-            }
         } else if (published) {
             bool counted = false;
             darkFrames = shownFrames(counted);
@@ -396,6 +410,9 @@ class ShengBacklight : public IOService {
                                                               __atomic_load_n(&gSystemAsleep, __ATOMIC_ACQUIRE) != 0));
         kick(0); kick(1);
         armTick();
+        // Use the effective target, not the requested brightness: it can still be masked by
+        // system sleep or the cover. wakeFired and an ordinary brightness fade share this edge.
+        if (published && wasDark != (target == 0) && sheng_touch_display) sheng_touch_display(target != 0);
     }
     static void fadeStep(OSObject *owner, IOTimerEventSource *sender) {
         ShengBacklight *self = static_cast<ShengBacklight *>(owner);   // see impersonate()

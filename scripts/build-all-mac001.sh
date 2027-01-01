@@ -1,6 +1,8 @@
 #!/bin/bash
 # Rebuild the complete liuqin macOS 27.3 mac001 image set from a prepared checkout.
 # Full first-time preparation is documented in docs/BUILD-mac001.md.
+# On this branch boot-only builds require MAC001_UPDATE_FROM (the run 73 ZIP or ordinary IMG).
+# They build and verify only the persistent main variant; never use an installation seed.
 # Usage: bash scripts/build-all-mac001.sh            (kernel + payloads + verify + release)
 #        SKIP_METAL=1 bash scripts/build-all-mac001.sh  (reuse existing runtime-wifi addon/trust)
 set -euo pipefail
@@ -15,13 +17,25 @@ else
     RUNTIME_ARGS=()
     RUNTIME="$ROOT/migration/build/runtime"
 fi
-SEED="${DATA_SEED:-$CORE/build/ram-data-14g.dbr}"
+variants=(main init)
+if [ "${MAC001_UPDATE_FROM+x}" = x ] || [ "${SKIP_HFS_ROOT:-0}" = 1 ]; then
+    : "${MAC001_UPDATE_FROM:?boot-only update requires the run 73 reference}"
+    if [ "${SKIP_HFS_ROOT:-0}" != 1 ] || [ "${SKIP_METAL:-0}" != 0 ] || [ "${DATA_SEED+x}" = x ] ||
+       [ -z "${LIUQIN_TURNIP_METAL:-}" ] || [ "$RUNTIME" != "$ROOT/migration/build/runtime-wifi" ]; then
+        echo 'update requires SKIP_HFS_ROOT=1, fresh dual Metal, wireless, and no DATA_SEED override' >&2
+        exit 1
+    fi
+    variants=(main)
+    SEED="$ROOT/build/mac001/update73/seed.dbr"
+    python3 "$ROOT/scripts/mac001-update.py" "$MAC001_UPDATE_FROM" --extract "$SEED"
+else
+    SEED="${DATA_SEED:-$CORE/build/ram-data-14g.dbr}"
+fi
 LOG_DIR="$ROOT/logs"
 mkdir -p "$LOG_DIR"
 
 if [ ! -f "$SEED" ]; then
-    echo "missing 14 GiB Data seed: $SEED" >&2
-    echo "Create it first (docs/BUILD-mac001.md step 3)." >&2
+    echo "missing Data seed: $SEED" >&2
     exit 1
 fi
 
@@ -99,8 +113,8 @@ if [ "${SKIP_HFS_ROOT:-0}" != 1 ] && [ ! -f "$OUT/userdata/userdata-root.img" ];
     python3 "$ROOT/scripts/make-hfs-simg-mac001.py" > "$LOG_DIR/make-hfs-simg.log" 2>&1
 fi
 
-echo "== payloads (main + init) =="
-for variant in main init; do
+echo "== payloads (${variants[*]}) =="
+for variant in "${variants[@]}"; do
     extra=()
     [ "$variant" = init ] && extra=(--kernel-arg data-reset=1)
     ( cd "$CORE" && ./unixnu build payload -D ../device \
@@ -112,9 +126,15 @@ for variant in main init; do
     bash "$ROOT/scripts/build-payload-variant-mac001.sh" "$variant" >> "$LOG_DIR/payload-$variant.log" 2>&1
 done
 
-echo "== verify + release =="
-if [ "${SKIP_HFS_ROOT:-0}" != 1 ]; then
-    python3 "$ROOT/scripts/verify-hfs-mac001.py"
-    python3 "$ROOT/scripts/make-release-mac001.py"
+if [ "${SKIP_HFS_ROOT:-0}" = 1 ]; then
+    normal="$ROOT/images/shim-boot-liuqin-mac001.img"
+    python3 "$ROOT/scripts/mac001-update.py" "$MAC001_UPDATE_FROM" --check "$normal" \
+        --build-inputs "$RUNTIME" "$OUT/.config" "$SEED"
+    echo "verified update: $normal"
+    exit 0
 fi
+
+echo "== verify + release =="
+python3 "$ROOT/scripts/verify-hfs-mac001.py"
+python3 "$ROOT/scripts/make-release-mac001.py"
 echo "done: $ROOT/images/shim-boot-liuqin-mac001*.img"

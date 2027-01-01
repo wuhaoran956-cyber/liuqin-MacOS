@@ -386,6 +386,7 @@ def macho(data):
                 at = offset + 72 + 80 * i
                 va, length, fileoff = struct.unpack_from('<QQI', data, at + 32)
                 sections.append({'name': data[at:at + 16].rstrip(b'\0').decode(), 'va': va, 'size': length,
+                                 'segment': data[at + 16:at + 32].rstrip(b'\0').decode(),
                                  'fileoff': fileoff, 'command_offset': at})
             segments.append({'sections': sections})
         offset += size
@@ -837,14 +838,20 @@ compile_cpp(KITS / 'ShengSleep.cpp', board_dir / 'ShengSleep.o', ('-I', str(KITS
 board_objects.append(board_dir / 'ShengSleep.o')
 compile_c(KITS / 'AdspFirmware.c', board_dir / 'AdspFirmware.o', 'bsd/DEVELOPMENT/kern_exec.o.json')
 board_objects.append(board_dir / 'AdspFirmware.o')
+# nvt_fw_parse keeps a pointer to these bytes for every wake. Like NvtFirmware.c (CSOT),
+# this must survive arm_vm_prot_finalize and mac001's kernel collection segment release.
 tm_bytes = tm_fw.read_bytes()
 (board_dir / 'NvtFirmwareTm.c').write_text(
     '/* Generated vendor TM touch firmware; build output only. */\n#include <stdint.h>\n'
     f'const uint32_t native_touch_firmware_tm_size = {len(tm_bytes)};\n'
-    f'__attribute__((section("__BOOTDATA,__data"))) const uint8_t native_touch_firmware_tm[{len(tm_bytes)}] = {{' +
+    f'__attribute__((section("__DATA,__firmware"))) const uint8_t native_touch_firmware_tm[{len(tm_bytes)}] = {{' +
     ','.join(str(b) for b in tm_bytes) + '};\n'
 )
 compile_c(board_dir / 'NvtFirmwareTm.c', board_dir / 'NvtFirmwareTm.o')
+tm_object = (board_dir / 'NvtFirmwareTm.o').read_bytes()
+require(any(sec['segment'] == '__DATA' and sec['name'] == '__firmware' and sec['size'] == len(tm_bytes)
+            for seg in macho(tm_object)['segments'] for sec in seg['sections']),
+        'NT36532 TM firmware must remain resident for display wake')
 board_objects.append(board_dir / 'NvtFirmwareTm.o')
 input_objects += board_objects
 

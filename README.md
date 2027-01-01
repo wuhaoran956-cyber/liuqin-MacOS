@@ -6,6 +6,21 @@ Xiaomi Pad 6 Pro（**liuqin / SM8475 / Adreno 730**）运行 macOS 27.3（**26C5
 > 本仓库默认且已实机验证的配置是 **8 GiB + 128/256 GB UFS（GPT 分区 `hfs` 32 GiB 测试区）**。
 > **12 GiB 机型是独立适配分支**，不能直接套用 8 GiB 的内存参数；步骤见 [`docs/12G-ADAPT.md`](docs/12G-ADAPT.md)。
 
+## 本分支：仅更新使用 Actions #73 初始化的 mac001（8 GiB，天马屏）
+
+本分支从 #68 `5084338c` 合入 #73 的 Wi-Fi 和唤醒修复。保留屏幕键盘、键盘盖状态、Finder 偏好和两种 Metal 后端；默认 `gpu-turnip=0`（NativeAdrenoMetal V2）。亮屏沿用 #68 的 `gpu-dcvs-min=5`，息屏仍可降至 220 MHz。**仅有主机测试，不能当成平板实测。**
+
+此分支的 Actions 只用于现有安装，不要按后文首次安装说明操作。必须同时选中 `with_wireless` 和 `skip_hfs_root`。CI 从同一仓库的产物 18360559453 读取 #73 普通镜像；ZIP 或 IMG 摘要错误、产物过期、原种子缺失时停止，不自动再造种子。使用新的干净构建目录，不要复用其它安装的缓存。
+
+- 先在本地安全保存 RSA 接收私钥，仅将匹配的 X.509 **公有**证书（DER 编码后转单行 Base64）作为 `recipient_der`。不要把私钥、固件、镜像、种子或设备标识提交到仓库。
+- CI 重建内核、两种 GPU 插件、无线组件、键盘和信任文件。只打包普通版；强制检查 8 GiB 布局、启动选项、原始种子、APFS 卷配置、板卡标识、插件及配套信任文件。通过后仅上传 CMS 加密文件 `mac001.img.cms`，不包含初始化版、系统根镜像或明文日志包。
+- 先核对构建提交、运行记录和产物摘要，再在本地用接收私钥解密（OpenSSL 3，`cms -decrypt -binary -inform DER`）。只在解密成功后，用以下命令复核（Python 3.11+）。`BASE` 是 #73 精确的普通 IMG 或原产物 ZIP，`UPDATE` 是解密后的候选普通 IMG。即使校验通过，仍需由机主确认后再做一次非破坏性实机验证。临时启动不会刷写 boot，但系统启动时会更新 Data 上的组件，重要资料应先备份。
+
+```sh
+python3 scripts/test-mac001-update.py "$BASE" -v
+python3 scripts/mac001-update.py "$BASE" --check "$UPDATE"
+```
+
 ## 当前状态
 
 - **8 GiB**：可构建、可启动到 macOS 桌面；Wi‑Fi/蓝牙、音频、触摸、显示、NativeMetal V2 等已实机使用。

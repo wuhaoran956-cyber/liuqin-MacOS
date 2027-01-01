@@ -258,7 +258,7 @@ kernel_args = [
   "armcpu-self-ipi=1",
   "armcpu-edge=1",
   "vmm-hide=AppleIDSettings,akd,adid,appstoreagent,cloudd",
-  "gpu-turnip=1",
+  "gpu-turnip=0",
   "mem-speed=1",
 ]
 

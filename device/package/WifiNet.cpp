@@ -41,6 +41,7 @@ extern "C" {
 #include "WifiScanResult.h"
 #include "WifiScanPolicy.h"
 #include "WifiLink.h"
+#include "WifiLease.h"
 #include "ShengPowerPolicy.h"
 static_assert(SHENG_WIFI_SCAN_FREQUENCIES == NW_WIFI_SCAN_FREQUENCIES_MAX, "the frequencies a scan request carries");
 
@@ -201,6 +202,45 @@ void log(int level, const char *fmt, ...) {
   native_wifi_logf(level, "%s", line);
 }
 
+// Counts since boot, only for this station. A matching reply is not a granted lease.
+struct LeaseCounters { unsigned changed, already, mismatch, bypass, refused, offer, ack, nak, other; };
+static LeaseCounters gLease;
+static uint32_t gLeaseXid;
+static inline void lease_inc(unsigned &v) { __atomic_fetch_add(&v,1u,__ATOMIC_RELAXED); }
+static inline unsigned lease_count(const unsigned &v) { return __atomic_load_n(&v,__ATOMIC_RELAXED); }
+static uint32_t lease_xid(const uint8_t *b) { return (mac001_u16(b+4)<<16) | mac001_u16(b+6); }
+#if SHENG_WIFI_ETHERNET
+// The module takes ownership on successful enqueue. Build an independent contiguous
+// mbuf only for an initial DHCP broadcast; never edit shared XNU packet storage.
+static bool prepare_lease(mbuf_t &packet, size_t length) {
+  if (length<286 || length>1514 || gHwCsum) return false;
+  uint8_t head[42];
+  const uint8_t *first=static_cast<const uint8_t *>(mbuf_data(packet));
+  if (mbuf_len(packet)<sizeof head) {
+    if (mbuf_copydata(packet,0,sizeof head,head)) return false;
+    first=head;
+  }
+  if (!mac001_lease_prefix(first,length)) return false;
+  mbuf_t copy=nullptr;
+  if (mbuf_allocpacket(MBUF_DONTWAIT,length,nullptr,&copy) || !copy) { lease_inc(gLease.bypass); return false; }
+  uint8_t *e=static_cast<uint8_t *>(mbuf_data(copy));
+  if (mbuf_next(copy) || mbuf_maxlen(copy)<length+mbuf_leadingspace(copy) || mbuf_copydata(packet,0,length,e)) {
+    mbuf_freem(copy); lease_inc(gLease.bypass); return false;
+  }
+  const int action=mac001_lease_prepare(e,length,gMac);
+  if (action>0) __atomic_store_n(&gLeaseXid,lease_xid(e+42),__ATOMIC_RELEASE);
+  if (action==1) {
+    mbuf_setlen(copy,length); mbuf_pkthdr_setlen(copy,length);
+    mbuf_freem(packet); packet=copy; lease_inc(gLease.changed);
+  } else {
+    mbuf_freem(copy);
+    if (action==2) lease_inc(gLease.already);
+    if (action<0) lease_inc(gLease.mismatch);
+  }
+  return action>0;
+}
+#endif
+
 // ---- events to the framework: class IEEE 802.11 (6), subclass 1, data starting with the interface name ----
 void post_event(uint32_t code, const void *payload, size_t length) {
   char name[16] = "en0";
@@ -346,6 +386,15 @@ void note_frame(const uint8_t *e, size_t n, bool out) {
   if (!((sp == 67 || sp == 68) && (dp == 67 || dp == 68))) return;
   k.dhcp++; const uint8_t *b = udp + 8; const size_t bl = n - (b - e); unsigned msg = 0;
   for (size_t o = 240; bl >= 240 && o + 2 <= bl && b[o] != 255; o += b[o] ? 2 + b[o + 1] : 1) if (b[o] == 53 && o + 2 < bl) { msg = b[o + 2]; break; }
+  if (!out && sp==67 && dp==68 && bl>=240 && b[0]==2 && b[1]==1 && b[2]==6 &&
+      b[236]==99 && b[237]==130 && b[238]==83 && b[239]==99) {
+    if (!memcmp(b+28,gMac,6) && lease_xid(b)==__atomic_load_n(&gLeaseXid,__ATOMIC_ACQUIRE) &&
+        (lease_count(gLease.changed) || lease_count(gLease.already))) {
+      if (msg==2) lease_inc(gLease.offer);
+      else if (msg==5) lease_inc(gLease.ack);
+      else if (msg==6) lease_inc(gLease.nak);
+    } else lease_inc(gLease.other);
+  }
   static unsigned shown[2]; if (shown[out]++ < 24 && bl >= 240)
     log(6, "wifi-net: dhcp %s type %u xid %02x%02x%02x%02x flags %02x%02x to %02x:%02x:%02x:%02x:%02x:%02x yiaddr %u.%u.%u.%u", dir, msg, b[4], b[5], b[6], b[7], b[10], b[11],
         e[0], e[1], e[2], e[3], e[4], e[5], b[16], b[17], b[18], b[19]);
@@ -588,6 +637,9 @@ errno_t if_output(ifnet_t ifp, mbuf_t m) {
   size_t length = mbuf_pkthdr_len(m);
   errno_t error = EINVAL;
   if (length >= 14 && length <= 2000) {
+#if !defined(SHENG_WIFI_TX_HOST_TEST) && defined(SHENG_WIFI_ETHERNET) && SHENG_WIFI_ETHERNET
+    const bool leaseRequest = prepare_lease(m,length);
+#endif
     // The frame's kind, read in place when its first buffer holds all of it (an acknowledgement does).
     if (mbuf_len(m) >= length) note_frame(static_cast<const uint8_t *>(mbuf_data(m)), length, true);
     else note_packet(m, length, mbuf_read, true);
@@ -611,6 +663,9 @@ errno_t if_output(ifnet_t ifp, mbuf_t m) {
     int wakeNeeded = 0;
     int result = nw_wifi_tx_packet_ex(m, length, mbuf_read, mbuf_release, csumFlags, &wakeNeeded);
     if (result) {
+#if !defined(SHENG_WIFI_TX_HOST_TEST) && defined(SHENG_WIFI_ETHERNET) && SHENG_WIFI_ETHERNET
+      if (leaseRequest) lease_inc(gLease.refused);
+#endif
       if (gTxRefused++ < 8) log(6, "wifi-net: a frame was dropped (queue full)");
       error = wifi_tx_errno(result);
     } else {
@@ -1196,6 +1251,9 @@ void log_traffic() {
   log(6, "wifi-net: tx %s", tx);
   log(6, "wifi-net: in arp %u ip4 %u dhcp %u ip6 %u other %u", gKindsIn.arp, gKindsIn.ip4, gKindsIn.dhcp, gKindsIn.ip6, gKindsIn.other);
   log(6, "wifi-net: out arp %u ip4 %u dhcp %u ip6 %u other %u", gKindsOut.arp, gKindsOut.ip4, gKindsOut.dhcp, gKindsOut.ip6, gKindsOut.other);
+  log(6, "lqfix ip=%s set=%u had=%u macdiff=%u skip=%u drop=%u offer=%u ack=%u nak=%u other=%u", text,
+      lease_count(gLease.changed), lease_count(gLease.already), lease_count(gLease.mismatch), lease_count(gLease.bypass),
+      lease_count(gLease.refused), lease_count(gLease.offer), lease_count(gLease.ack), lease_count(gLease.nak), lease_count(gLease.other));
   log(6, "wifi-net: input stalls %u, kicks %u, cleared after a kick %u, longest %u s", gStall.count, gStall.kicks, gStall.cleared, gStall.longest);
   log(6, "wifi-net: rx no buffer %u, chained %u, longest frame %u; tx refused %u", gRxNoBuffer, gRxChains, gRxLongest, gTxRefused);
   log(6, "wifi-net: rx batches %u largest %u", gRxBatches, gRxLargestBatch);
